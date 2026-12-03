@@ -53,6 +53,56 @@ install(TARGETS MultField
 install(FILES src/MultField/mult-result-sample.txt src/MultField/mult-portal-sample.txt
         DESTINATION MultField)
 
+add_library(FanFieldCore src/FanField/fan-choose.cpp)
+target_link_libraries(FanFieldCore PUBLIC jsoncpp_lib)
+target_include_directories(FanFieldCore PUBLIC ${CMAKE_SOURCE_DIR}/src/FanField)
+if(WIN32)
+    target_link_libraries(FanFieldCore PUBLIC shell32)
+endif()
+add_executable(FanField src/FanField/fan-main.cpp)
+target_link_libraries(FanField FanFieldCore)
+set_target_properties(FanField PROPERTIES OUTPUT_NAME fan-choose)
+add_executable(FanFieldTUI src/FanField/fan-tui.cpp)
+target_link_libraries(FanFieldTUI FanFieldCore)
+set_target_properties(FanFieldTUI PROPERTIES OUTPUT_NAME fan-tui)
+install(TARGETS FanField FanFieldTUI
+        DESTINATION FanField)
+install(FILES src/FanField/fan-portal-sample.txt src/FanField/fan-result-sample.txt src/FanField/README.md
+              src/FanField/maxfield-portals-sample.txt src/FanField/maxfield-retained-sample.txt src/FanField/TUI.md
+        DESTINATION FanField)
+install(FILES src/FanField/maxfield-portals-sample.txt
+        DESTINATION FanField RENAME maxfield-portals.txt)
+install(FILES src/FanField/agent-assignments-sample.txt
+        DESTINATION FanField RENAME agent_assignments.txt)
+install(FILES src/FanField/agent-1-assignment-sample.txt
+        DESTINATION FanField RENAME agent_1_assignment.txt)
+install(FILES src/FanField/agent-assignments-sample.csv
+        DESTINATION FanField RENAME agent_assignments.csv)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(FanFieldTUIActionsTest tests/tui-actions.cpp)
+    target_link_libraries(FanFieldTUIActionsTest FanFieldCore)
+    if(CMAKE_VERSION VERSION_LESS "3.12")
+        find_package(PythonInterp 3 QUIET)
+        set(FANFIELD_PYTHON "${PYTHON_EXECUTABLE}")
+    else()
+        if(PYTHON_EXECUTABLE AND NOT Python3_EXECUTABLE)
+            set(Python3_EXECUTABLE "${PYTHON_EXECUTABLE}")
+        endif()
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            set(FANFIELD_PYTHON "${Python3_EXECUTABLE}")
+        endif()
+    endif()
+    if(FANFIELD_PYTHON)
+        add_test(NAME FanField
+                 COMMAND ${FANFIELD_PYTHON} ${CMAKE_SOURCE_DIR}/tests/test_fanfield.py $<TARGET_FILE:FanField>)
+        add_test(NAME FanFieldTUI
+                 COMMAND ${FANFIELD_PYTHON} ${CMAKE_SOURCE_DIR}/tests/test_tui.py $<TARGET_FILE:FanFieldTUI> $<TARGET_FILE:FanField> $<TARGET_FILE:FanFieldTUIActionsTest>)
+    endif()
+endif()
+
 add_executable(TriField src/TriField/tri-choose.cpp)
 target_link_libraries(TriField jsoncpp_lib)
 set_target_properties(TriField PROPERTIES OUTPUT_NAME tri-choose)

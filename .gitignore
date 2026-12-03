@@ -28,3 +28,7 @@ _deps
 build*
 release.*
 !release.yml
+
+# Generated local field plans; keep the committed *-sample fixtures.
+fan-output/
+agent_assignments.csv

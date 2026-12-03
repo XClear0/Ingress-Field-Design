@@ -1,0 +1,21 @@
+{
+  "portals": {
+    "idA": {
+      "label": "Fixed anchor",
+      "state": 0,
+      "bkmrk": {
+        "anchor": {"guid": "sample-anchor", "label": "Anchor", "latlng": "39.900000,116.390000"}
+      }
+    },
+    "idOthers": {
+      "label": "Candidates",
+      "state": 0,
+      "bkmrk": {
+        "1": {"guid": "sample-nw", "label": "North west", "latlng": "39.902000,116.388000"},
+        "2": {"guid": "sample-n", "label": "North", "latlng": "39.903000,116.390000"},
+        "3": {"guid": "sample-ne", "label": "North east", "latlng": "39.902000,116.392000"},
+        "4": {"guid": "sample-e", "label": "East", "latlng": "39.900000,116.393000"}
+      }
+    }
+  }
+}

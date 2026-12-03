@@ -1,0 +1,11 @@
+# Retain the first triangle. Only 4 new Links and 2 new Fields remain.
+Anchor; https://intel.ingress.com/intel?ll=39.900000,116.390000&z=17&pll=39.900000,116.390000; 2
+North west; https://intel.ingress.com/intel?ll=39.902000,116.388000&z=17&pll=39.902000,116.388000; 1
+North; https://intel.ingress.com/intel?ll=39.903000,116.390000&z=17&pll=39.903000,116.390000; 1
+North east; https://intel.ingress.com/intel?ll=39.902000,116.392000&z=17&pll=39.902000,116.392000; 0
+East; https://intel.ingress.com/intel?ll=39.900000,116.393000&z=17&pll=39.900000,116.393000; 0
+
+# Directions are preserved and these Links are not repeated in assignments.
+EXISTING_LINK; 1; 0
+EXISTING_LINK; 1; 2
+EXISTING_LINK; 2; 0

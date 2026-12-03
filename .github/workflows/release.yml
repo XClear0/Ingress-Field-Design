@@ -44,6 +44,9 @@ jobs:
         shell: pwsh
         run: cmake --build build --config Release -- /m
 
+      - name: Test planners and terminal interface
+        run: ctest --test-dir build -C Release --output-on-failure
+
       - name: Install
         # Install to the release.* directory as configured in CMakeLists.txt
         run: cmake --install build
