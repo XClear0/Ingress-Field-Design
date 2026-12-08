@@ -47,7 +47,8 @@ class TuiTests(unittest.TestCase):
         text = self.frame("--anchor-id", 0)
         self.assertIn("Fields 3 new / 3 total", text)
         self.assertIn("Links  7 new / 0 retained", text)
-        self.assertIn("Keys   7 needed / 3 to farm", text)
+        self.assertIn("Keys   7 needed / 4 to farm", text)
+        self.assertIn("AP 5941 / 5941 OPTIMAL", text)
         self.assertIn("A0", text)
         self.assertIn("#1 -> #0 Anchor", self.frame("--anchor-id", 0, "--view", "links"))
         self.assertIn("#0  4 / 2 / 2", self.frame("--anchor-id", 0, "--view", "keys"))
@@ -56,6 +57,13 @@ class TuiTests(unittest.TestCase):
         text = self.frame()
         self.assertIn("Anchor none", text)
         self.assertIn("Enter: anchor + preview", text)
+
+    def test_maximum_ap_preview_matches_shared_core(self):
+        source = ROOT / "src/FanField/maxfield-ap-sample.txt"
+        text = self.frame("--anchor-id", 0, source=source)
+        self.assertIn("Fields 4 new / 4 total", text)
+        self.assertIn("Links  6 new / 0 retained", text)
+        self.assertIn("AP 6878 / 6878 OPTIMAL", text)
 
     def test_filter_names_ids_and_no_matches(self):
         self.assertIn("PORTALS 1/5", self.frame("--query", "North east"))
@@ -130,8 +138,8 @@ class TuiTests(unittest.TestCase):
             os.write(master, b"\r")
             wait_for(b"Preview ready.")
             os.write(master, b"g")
-            wait_for(b"EXPORTED 4 files")
-            self.assertEqual(len(list(output.iterdir())), 4)
+            wait_for(b"EXPORTED 7 files")
+            self.assertEqual(len(list(output.iterdir())), 7)
             os.write(master, b"\x1bOP")  # POSIX F1, including its leading O.
             wait_for(b"KEYBOARD HELP")
             os.write(master, b"\x1bq")  # Esc then Q must not swallow Q.

@@ -48,24 +48,39 @@ find ./src -type f -name "*.cpp" -exec enca -L zh_CN -x UTF-8 {} \;
 
 ### Terminal interface
 
-Run `FanField/fan-tui` (`fan-tui.exe` on Windows) for an interactive planner.
-It includes a file browser, searchable Portal list, fixed-anchor selection,
-map preview, ordered links and key shortages. It uses the same planning core
-as `fan-choose` and requires no additional runtime packages.
+Run `field-tui` (`field-tui.exe` on Windows) for the complete project menu.
+Choose FanField, BAF, HCF, HCF MoreKeys, MultField, TriField, RESWUE conversion,
+or single-agent action tables. Set Portal groups, HCF levels and route files
+directly in the terminal, run a tool, and inspect its logs and results. F4 / M
+returns to the module menu. The compatible `FanField/fan-tui` entry is also available.
 
 ```bash
+field-tui
+field-tui --module hcf --input maxfield-portals.txt --layers 3
 fan-tui --input maxfield-portals.txt --output-dir fan-output
 ```
 
-Use arrows to highlight a Portal and Enter to choose the anchor. Tab switches
+In FanField, use arrows to highlight a Portal and Enter to choose the anchor. Tab switches
 map/links/keys, F3 sets the output directory, and F6 exports the Overlay files.
 Press F1 for help or Q to quit. The minimum terminal size is 80 x 24.
-See the [TUI guide](src/FanField/TUI.md) for all controls.
+See the [complete TUI guide](src/Tui/README.md) and [FanField controls](src/FanField/TUI.md).
+
+All public modules now accept Exporter TXT, Bookmarks JSON and common Plan JSON/reports,
+and export the same report, Overlay TXT/CSV and walking-route TXT/CSV/DrawTools files.
+Walking optimization includes collecting missing keys before linking, preserves field
+creation dependencies and AP, and accepts a fixed Portal start with `--start-id N`
+(or S / X in the TUI). Distances are great-circle estimates; overall route optimality
+is not guaranteed. RESWUE and SingleWork can generate HCF structure from plain Portal
+input, while SingleWork can also optimize an existing common Plan directly.
 
 ### Single-anchor fan fields
 
-`FanField/fan-choose` creates an open fan whose triangles all share one fixed
-portal. It reads `maxfield-portals.txt` directly from
+`FanField/fan-choose` requires every other input Portal to connect to one fixed
+anchor and maximizes base linking/fielding AP (313 per new link, 1250 per new
+field). It adds noncrossing peripheral links, including nested triangles and
+closed rims when legal, and calculates fields in execution order. An `OPTIMAL`
+result reaches a proven AP upper bound; constrained results that do not reach
+it are explicitly marked `BEST FOUND`. It reads `maxfield-portals.txt` directly from
 [Maxfield Portal Exporter](https://github.com/XClear0/Maxfield-Portal-Exporter),
 including key counts, optional SBUL and compatible retained `EXISTING_LINK`s.
 Portal IDs start at 0 and follow Portal rows. Bookmarks JSON remains supported.

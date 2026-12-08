@@ -1,0 +1,10 @@
+Walking route (great-circle distance estimate; collect missing keys before linking)
+Distance km: 1.33305; baseline km: 2.48594
+
+1. #0 Anchor | farm 2 | links  | cumulative km 0
+2. #3 North east | farm 1 | links  | cumulative km 0.280293
+3. #2 North | farm 1 | links  | cumulative km 0.483935
+4. #1 North west | farm 0 | links 1 2 | cumulative km 0.687577
+5. #2 North | farm 0 | links 3 | cumulative km 0.891219
+6. #3 North east | farm 0 | links 4 5 | cumulative km 1.09486
+7. #4 East | farm 0 | links 6 7 | cumulative km 1.33305

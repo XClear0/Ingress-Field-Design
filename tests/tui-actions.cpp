@@ -34,6 +34,12 @@ int main(int argc, char** argv) {
         require(app.view == 1 && render(app, 120, 32).render(false).find("#1 -> #0 Anchor") != std::string::npos, "Links view must display planned directions.");
         app.handle(Key(KeyKind::Tab), 32);
         require(app.view == 2 && render(app, 120, 32).render(false).find("NEED / HAVE / FARM") != std::string::npos, "Keys view must show inventory and shortages.");
+        app.handle(Key(KeyKind::Tab),32);
+        require(app.view==3 && render(app,120,32).render(false).find("WALKING ROUTE")!=std::string::npos,"The fourth view must expose walking visits.");
+        app.handle(Key(KeyKind::Character,"s"),32);
+        require(app.startId==0 && app.result["plan"]["walkingRoute"]["startInputId"].asInt()==0,"S must set the highlighted walking start independently of the anchor.");
+        app.handle(Key(KeyKind::Character,"x"),32);
+        require(app.startId==-1 && app.result["plan"]["walkingRoute"]["startInputId"].isNull(),"X must restore a free walking start.");
         const auto output = files::join(root, "nested/output");
         app.handle(Key(KeyKind::F3), 32);
         app.handle(Key(KeyKind::Clear), 32);
@@ -41,7 +47,7 @@ int main(int argc, char** argv) {
         app.handle(Key(KeyKind::Enter), 32);
         require(!files::exists(output), "Output selection must not create directories before export.");
         app.handle(Key(KeyKind::Character, "g"), 32);
-        require(!app.error && files::list(output).size() == 4, "Export must create exactly the four supported output files.");
+        require(!app.error && files::list(output).size() == 7, "Export must create the seven common plan and route files.");
         const auto csv = files::read(files::join(output, "agent_assignments.csv"));
         require(csv.find("LinkNum,Agent,OriginNum") == 0, "Exported CSV must retain Overlay column names.");
         files::write(input, original + "\n# externally changed\n");

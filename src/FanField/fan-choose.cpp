@@ -1,14 +1,19 @@
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdint>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <numeric>
+#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <json/json.h>
@@ -75,6 +80,7 @@ struct Input {
     std::string anchorGuid;
     std::vector<std::pair<int, int>> existingLinks;
     bool maxfield = false;
+    Json::Value sourcePlan;
 };
 
 std::string trim(const std::string& value) {
@@ -255,10 +261,56 @@ Input readBookmarks(const std::string& content, std::vector<std::string>& defaul
     return input;
 }
 
-Input readInput(const std::string& path, const std::string& requestedAnchor, int anchorId, bool listing) {
-    std::string content = fanfield::files::read(path);
+Input readContent(std::string content, const std::string& requestedAnchor, int anchorId, bool listing) {
     if (content.compare(0, 3, "\xef\xbb\xbf") == 0) content.erase(0, 3);
+    content.erase(std::remove(content.begin(), content.end(), '\r'), content.end());
     content = trim(content);
+    const std::size_t planHeader = content.find("Plan JSON:\n");
+    if (planHeader != std::string::npos) content = trim(content.substr(planHeader + 11));
+    // The common Plan JSON is also a lossless Portal input, including keys,
+    // retained links and structural labels when real GUIDs are unavailable.
+    if (!content.empty() && content[0] == '{') {
+        Json::Value value; Json::CharReaderBuilder reader; std::string errors;
+        Json::CharReaderBuilder::strictMode(&reader.settings_);reader["allowComments"]=false;reader["allowTrailingCommas"]=false;
+        std::istringstream stream(content);
+        if (Json::parseFromStream(reader, stream, &value, &errors)) {
+            if (value["plan"].isObject()) value = value["plan"];
+            if (value["portals"].isArray()) {
+                Input input; input.sourcePlan = value;
+                const auto& entries = value["portals"];
+                if (entries.empty() || entries.size() > maxPortals) throw std::runtime_error("Plan input needs 1-1000 Portals.");
+                input.portals.resize(entries.size());
+                std::set<int> ids,numbers; std::map<std::string,int> refs;
+                for (const auto& entry : entries) {
+                    const int id = entry["inputId"].asInt();
+                    if(!entry["inputId"].isInt() || !entry["number"].isInt() || entry["number"].asInt()<0 || entry["number"].asInt()>=static_cast<int>(entries.size()) || !numbers.insert(entry["number"].asInt()).second) throw std::runtime_error("Invalid or repeated Plan Portal number.");
+                    const std::string ref = entry["ref"].asString();
+                    if (id < 0 || id >= static_cast<int>(entries.size()) || !ids.insert(id).second || ref.empty() || refs.count(ref)) throw std::runtime_error("Invalid or repeated Plan Portal ID/ref.");
+                    Json::Value record; record["guid"] = ref; record["label"] = entry["name"]; record["latlng"] = entry["latlng"];
+                    Portal portal = readPortal(record); portal.inputId = id;
+                    portal.realGuid = entry["guid"].isString() && !entry["guid"].asString().empty();
+                    if(!entry["keysAvailable"].isInt()) throw std::runtime_error("Plan key inventory must be an integer.");
+                    portal.keys = entry["keysAvailable"].asInt();
+                    if (portal.keys < 0) throw std::runtime_error("Negative key inventory in Plan input.");
+                    portal.keysProvided = entry["keysProvided"].asBool(); portal.sbul = entry["sbul"].asBool();
+                    input.portals[id] = portal; refs[ref] = id;
+                    if (!portal.realGuid) input.maxfield = true;
+                }
+                std::set<std::pair<int,int>> seen;
+                for (const auto& link : value["existingLinks"]) {
+                    const std::string a = link["from"].asString(), b = link["to"].asString();
+                    if (!refs.count(a) || !refs.count(b) || a == b || !seen.insert(std::minmax(refs[a],refs[b])).second) throw std::runtime_error("Invalid retained link in Plan input.");
+                    input.existingLinks.push_back({refs[a],refs[b]});
+                }
+                if (!listing) {
+                    if (anchorId >= static_cast<int>(entries.size())) throw std::runtime_error("Anchor ID is out of range.");
+                    input.anchorGuid = anchorId >= 0 ? input.portals[anchorId].guid : !requestedAnchor.empty() ? requestedAnchor : value["anchorRef"].asString();
+                    if (!refs.count(input.anchorGuid)) throw std::runtime_error("Choose an anchor with --anchor-id N.");
+                }
+                return input;
+            }
+        }
+    }
     std::vector<std::string> defaultAnchors;
     const std::string firstLine = content.substr(0, content.find('\n'));
     const std::size_t delimiter = firstLine.find(';');
@@ -287,121 +339,12 @@ Input readInput(const std::string& path, const std::string& requestedAnchor, int
     return input;
 }
 
-struct Ray {
-    Portal portal;
-    double bearing, distance;
-};
-
-struct Fan {
-    Portal anchor;
-    std::vector<Ray> rays;
-    int skippedCoincident = 0, skippedSameBearing = 0;
-    double span = 0;
-};
-
-bool closer(const Ray& a, const Ray& b) {
-    return a.distance < b.distance || (a.distance == b.distance && a.portal.guid < b.portal.guid);
+Input readInput(const std::string& path, const std::string& requestedAnchor, int anchorId, bool listing) {
+    return readContent(fanfield::files::read(path), requestedAnchor, anchorId, listing);
 }
 
-using Edge = std::pair<int, int>;
-Edge edgeKey(int a, int b) { return {std::min(a, b), std::max(a, b)}; }
-
-Fan solve(const Input& input) {
-    Fan fan;
-    for (const auto& portal : input.portals) if (portal.guid == input.anchorGuid) fan.anchor = portal;
-    const double lat = fan.anchor.lat * pi / 180;
-    const double lng = fan.anchor.lng * pi / 180;
-    const Vector east = {-std::sin(lng), std::cos(lng), 0};
-    const Vector north = {-std::sin(lat) * std::cos(lng),
-                          -std::sin(lat) * std::sin(lng), std::cos(lat)};
-    std::vector<Ray> rays;
-    for (const auto& portal : input.portals) {
-        if (portal.guid == input.anchorGuid) continue;
-        const double cosine = dot(fan.anchor.position, portal.position);
-        const double distance = std::atan2(length(cross(fan.anchor.position, portal.position)), cosine);
-        if (distance <= epsilon) {
-            ++fan.skippedCoincident;
-            continue;
-        }
-        // In the anchor's open hemisphere, gnomonic projection maps minor
-        // great-circle arcs to straight segments and preserves intersections.
-        if (cosine <= epsilon) {
-            throw std::runtime_error("Portal must be less than 90 degrees from anchor: " + portal.guid);
-        }
-        double bearing = std::atan2(dot(portal.position, east), dot(portal.position, north));
-        if (bearing < 0) bearing += 2 * pi;
-        rays.push_back({portal, bearing, distance});
-    }
-    const auto byBearing = [](const Ray& a, const Ray& b) {
-        return a.bearing < b.bearing || (a.bearing == b.bearing && a.portal.guid < b.portal.guid);
-    };
-    std::sort(rays.begin(), rays.end(), byBearing);
-    // A farther portal on the same ray would put a spoke through a nearer
-    // portal. Keep only the nearest, with a GUID tie-break for reproducibility.
-    for (const auto& ray : rays) {
-        if (!fan.rays.empty() && ray.bearing - fan.rays.back().bearing <= epsilon) {
-            if (closer(ray, fan.rays.back())) fan.rays.back() = ray;
-            ++fan.skippedSameBearing;
-        } else {
-            fan.rays.push_back(ray);
-        }
-    }
-    if (fan.rays.size() > 1 &&
-        2 * pi - fan.rays.back().bearing + fan.rays.front().bearing <= epsilon) {
-        if (closer(fan.rays.back(), fan.rays.front())) fan.rays.front() = fan.rays.back();
-        fan.rays.pop_back();
-        ++fan.skippedSameBearing;
-    }
-    std::sort(fan.rays.begin(), fan.rays.end(), byBearing);
-    if (fan.rays.size() < 2) throw std::runtime_error("At least two distinct candidate bearings are required.");
-    // Cut at the largest cyclic gap. All remaining gaps are < pi, so adjacent
-    // spokes bound disjoint wedges and their rim edges cannot cross any spoke.
-    // With m distinct rays, this open fan attains the maximum m-1 fan triangles.
-    std::size_t start = 0;
-    double largestGap = -1;
-    std::set<Edge> requiredRims;
-    for (const auto& link : input.existingLinks) {
-        if (link.first != fan.anchor.inputId && link.second != fan.anchor.inputId) {
-            requiredRims.insert(edgeKey(link.first, link.second));
-        }
-    }
-    for (std::size_t i = 0; i < fan.rays.size(); ++i) {
-        const std::size_t next = (i + 1) % fan.rays.size();
-        // Retained rim edges cannot be the open fan's cut. With just two
-        // rays, both cyclic gaps refer to the same (always retained) rim.
-        if (fan.rays.size() > 2 && requiredRims.count(edgeKey(fan.rays[i].portal.inputId, fan.rays[next].portal.inputId))) continue;
-        const double gap = fan.rays[next].bearing - fan.rays[i].bearing + (next == 0 ? 2 * pi : 0);
-        if (gap > largestGap) { largestGap = gap; start = next; }
-    }
-    if (largestGap < 0) throw std::runtime_error("Retained rim links form a closed ring; an open fan needs a free cut.");
-    std::rotate(fan.rays.begin(), fan.rays.begin() + start, fan.rays.end());
-    fan.span = 2 * pi - largestGap;
-    for (std::size_t i = 1; i < fan.rays.size(); ++i) {
-        double gap = fan.rays[i].bearing - fan.rays[i - 1].bearing;
-        if (gap < 0) gap += 2 * pi;
-        if (gap <= epsilon || gap >= pi - epsilon) {
-            throw std::runtime_error("Candidate bearings cannot form a nondegenerate open fan.");
-        }
-    }
-    return fan;
-}
-
-std::set<Edge> retainedFanEdges(const Input& input, const Fan& fan) {
-    std::set<Edge> edges, retained;
-    for (std::size_t i = 0; i < fan.rays.size(); ++i) {
-        edges.insert(edgeKey(fan.anchor.inputId, fan.rays[i].portal.inputId));
-        if (i) edges.insert(edgeKey(fan.rays[i - 1].portal.inputId, fan.rays[i].portal.inputId));
-    }
-    for (const auto& link : input.existingLinks) {
-        const Edge edge = edgeKey(link.first, link.second);
-        if (!edges.count(edge)) {
-            throw std::runtime_error("EXISTING_LINK " + std::to_string(link.first) + " -> " + std::to_string(link.second) +
-                                     " is incompatible with this open fan (non-neighboring or excluded Portal).");
-        }
-        retained.insert(edge);
-    }
-    return retained;
-}
+#include "fan-ap.h"
+#include "execution-plan.h"
 
 Json::Value bookmark(const Portal& portal) {
     Json::Value value(Json::objectValue);
@@ -470,11 +413,22 @@ Json::Value makeResult(const Input& input, const Fan& fan) {
     plan["agentNumber"] = 1;
     plan["inputPortalCount"] = static_cast<int>(input.portals.size());
     plan["selectedPortalCount"] = static_cast<int>(fan.rays.size()) + 1;
-    plan["fieldCount"] = static_cast<int>(fan.rays.size()) - 1;
+    plan["allPortalsConnectedToAnchor"] = true;
+    plan["mandatoryAnchorLinkCount"] = static_cast<int>(fan.rays.size());
+    plan["optimizationObjective"] = "new_link_and_field_ap";
+    plan["apPerLink"] = linkAP;
+    plan["apPerField"] = fieldAP;
+    plan["ap"] = Json::Int64(fan.ap);
+    plan["apUpperBound"] = Json::Int64(fan.upperAP);
+    plan["apGap"] = Json::Int64(fan.upperAP - fan.ap);
+    plan["optimal"] = fan.optimal;
+    plan["optimizationStatus"] = fan.optimal ? "proven_optimal" : "best_found";
+    plan["candidatesEvaluated"] = fan.candidates;
+    plan["totalLinkUpperBound"] = fan.edgeUpper;
+    plan["totalFieldUpperBound"] = fan.fieldUpper;
+    plan["unavoidableNullFieldCount"] = fan.forcedFieldLoss;
     plan["existingLinkCount"] = static_cast<int>(input.existingLinks.size());
     plan["spanDegrees"] = fan.span * 180 / pi;
-    plan["skippedCoincident"] = fan.skippedCoincident;
-    plan["skippedSameBearing"] = fan.skippedSameBearing;
     plan["totalLinkDistanceKm"] = 0.0;
     plan["keyRequirements"] = Json::Value(Json::objectValue);
     plan["steps"] = Json::Value(Json::arrayValue);
@@ -507,7 +461,6 @@ Json::Value makeResult(const Input& input, const Fan& fan) {
     };
     addPlanPortal(fan.anchor, numbers[fan.anchor.inputId]);
     result["drawtools"] = Json::Value(Json::arrayValue);
-    std::set<Edge> graph = retainedFanEdges(input, fan);
     std::vector<int> outgoing(input.portals.size(), 0);
     const auto drawLink = [&](const Portal& from, const Portal& to, const char* color) {
         Json::Value line(Json::objectValue);
@@ -529,47 +482,38 @@ Json::Value makeResult(const Input& input, const Fan& fan) {
         entry["toNumber"] = numbers[to.inputId];
         plan["existingLinks"].append(entry);
     }
-    std::vector<bool> completed(fan.rays.size() - 1, false);
-    std::map<Edge, std::vector<std::size_t>> edgeFields;
-    const auto fieldComplete = [&](std::size_t index) {
-        const int a = fan.anchor.inputId, b = fan.rays[index].portal.inputId, c = fan.rays[index + 1].portal.inputId;
-        return graph.count(edgeKey(a, b)) && graph.count(edgeKey(a, c)) && graph.count(edgeKey(b, c));
-    };
-    int initialFields = 0;
-    for (std::size_t i = 0; i < completed.size(); ++i) {
-        const int a = fan.anchor.inputId, b = fan.rays[i].portal.inputId, c = fan.rays[i + 1].portal.inputId;
-        for (const Edge& edge : {edgeKey(a, b), edgeKey(a, c), edgeKey(b, c)}) edgeFields[edge].push_back(i);
-        completed[i] = fieldComplete(i);
-        if (completed[i]) ++initialFields;
+    const auto addField = [&](const Triangle& triangle) {
         Json::Value field(Json::arrayValue);
-        field.append(fan.anchor.guid);
-        field.append(fan.rays[i].portal.guid);
-        field.append(fan.rays[i + 1].portal.guid);
+        for (int id : triangle) field.append(input.portals[id].guid);
         plan["fields"].append(field);
-    }
-    plan["existingFieldCount"] = initialFields;
-    plan["newFieldCount"] = static_cast<int>(completed.size()) - initialFields;
-    const auto addLink = [&](const Portal& from, const Portal& to) {
-        if (!graph.insert(edgeKey(from.inputId, to.inputId)).second) return;
+    };
+    for (const auto& field : fan.initialFields) addField(field);
+    plan["existingFieldCount"] = static_cast<int>(fan.initialFields.size());
+    int newFields = 0;
+    for (std::size_t i = 0; i < fan.order.size(); ++i) {
+        const Edge edge = fan.order[i];
+        const Portal& from = input.portals[fan.origins[i]];
+        const Portal& to = input.portals[edge.first == from.inputId ? edge.second : edge.first];
         ++outgoing[from.inputId];
         drawLink(from, to, "#0099FF");
         Json::Value step(Json::objectValue);
         step["step"] = static_cast<int>(plan["steps"].size()) + 1;
         step["from"] = from.guid;
         step["to"] = to.guid;
-        int closed = 0;
-        for (const std::size_t i : edgeFields[edgeKey(from.inputId, to.inputId)]) if (!completed[i] && fieldComplete(i)) {
-            completed[i] = true;
-            ++closed;
-        }
+        const int closed = static_cast<int>(fan.made[i].size());
+        for (const auto& field : fan.made[i]) addField(field);
+        newFields += closed;
         step["closesField"] = closed > 0;
         step["fieldCount"] = closed;
+        step["ap"] = linkAP + fieldAP * closed;
         plan["steps"].append(step);
         const int keys = plan["keyRequirements"][to.guid].asInt();
         plan["keyRequirements"][to.guid] = keys + 1;
         const double distance = earthRadiusKm * std::atan2(length(cross(from.position, to.position)), dot(from.position, to.position));
         plan["totalLinkDistanceKm"] = plan["totalLinkDistanceKm"].asDouble() + distance;
-    };
+    }
+    plan["newFieldCount"] = newFields;
+    plan["fieldCount"] = static_cast<int>(fan.initialFields.size()) + newFields;
     for (std::size_t i = 0; i < fan.rays.size(); ++i) {
         const Portal& portal = fan.rays[i].portal;
         std::ostringstream key;
@@ -577,10 +521,6 @@ Json::Value makeResult(const Input& input, const Fan& fan) {
         if (portal.realGuid) bookmarks["portals"]["idOthers"]["bkmrk"][key.str()] = bookmark(portal);
         addPlanPortal(portal, numbers[portal.inputId]);
         plan["portalOrder"].append(portal.guid);
-        addLink(portal, fan.anchor);
-        if (i != 0) {
-            addLink(portal, fan.rays[i - 1].portal);
-        }
     }
     for (const auto& portal : input.portals) if (!included.count(portal.inputId)) addPlanPortal(portal, numbers[portal.inputId]);
     for (const auto& portal : input.portals) {
@@ -597,6 +537,142 @@ Json::Value makeResult(const Input& input, const Fan& fan) {
     plan["linkCount"] = static_cast<int>(plan["steps"].size());
     if (plan["steps"].empty()) throw std::runtime_error("All fan links already exist; there are no new Overlay assignments.");
     return result;
+}
+
+void fillExecution(Json::Value& result,const Input& input,const ExecutionGeometry& geometry,const Fan& execution,const WalkingResult& walking) {
+    auto& plan=result["plan"];
+    std::vector<int> numbers(input.portals.size(),-1);
+    for(const auto& p:plan["portals"]) numbers[p["inputId"].asInt()]=p["number"].asInt();
+    std::map<std::string,int> byRef;
+    for(const auto& p:input.portals) byRef[p.guid]=p.inputId;
+    plan["steps"]=Json::Value(Json::arrayValue);plan["fields"]=Json::Value(Json::arrayValue);
+    plan["keyRequirements"]=Json::Value(Json::objectValue);result["drawtools"]=Json::Value(Json::arrayValue);
+    plan["totalLinkDistanceKm"]=0.;
+    const auto draw=[&](int a,int b,const char* color){Json::Value line;line["type"]="polyline";line["color"]=color;line["latLngs"].append(point(input.portals[a]));line["latLngs"].append(point(input.portals[b]));result["drawtools"].append(line);};
+    for(auto e:input.existingLinks) draw(e.first,e.second,"#FF9900");
+    const auto field=[&](const Triangle& t){Json::Value value(Json::arrayValue);for(int p:t) value.append(input.portals[p].guid);plan["fields"].append(value);};
+    for(const auto& t:execution.initialFields) field(t);
+    int newFields=0;
+    for(std::size_t i=0;i<execution.order.size();++i) {
+        const auto edge=execution.order[i];const int a=execution.origins[i],b=edge.first==a ? edge.second:edge.first;
+        Json::Value step;step["step"]=static_cast<int>(i)+1;step["from"]=input.portals[a].guid;step["to"]=input.portals[b].guid;
+        step["fieldCount"]=static_cast<int>(execution.made[i].size());step["closesField"]=!execution.made[i].empty();step["ap"]=linkAP+fieldAP*step["fieldCount"].asInt();
+        plan["steps"].append(step);newFields+=step["fieldCount"].asInt();for(const auto& t:execution.made[i]) field(t);
+        const std::string ref=input.portals[b].guid;plan["keyRequirements"][ref]=plan["keyRequirements"][ref].asInt()+1;
+        plan["totalLinkDistanceKm"]=plan["totalLinkDistanceKm"].asDouble()+geometry.distanceMeters(edge)/1000.;draw(a,b,"#0099FF");
+    }
+    plan["linkCount"]=static_cast<int>(execution.order.size());plan["newFieldCount"]=newFields;
+    plan["existingFieldCount"]=static_cast<int>(execution.initialFields.size());plan["fieldCount"]=newFields+static_cast<int>(execution.initialFields.size());
+    plan["ap"]=Json::Int64(execution.ap);
+    const auto& requiredKeys=static_cast<const Json::Value&>(plan)["keyRequirements"];
+    for(auto& p:plan["portals"]) {const int required=requiredKeys[p["ref"].asString()].asInt();p["keysRequired"]=required;p["keysToFarm"]=std::max(0,required-p["keysAvailable"].asInt());}
+    auto& route=plan["walkingRoute"];route=Json::Value(Json::objectValue);
+    route["distanceModel"]="great_circle";route["optimization"]="precedence_greedy_and_2opt";route["optimal"]=false;
+    route["keyCollection"]="before_linking";route["returnToStart"]=false;route["startInputId"]=walking.start>=0 ? Json::Value(walking.start):Json::Value();
+    route["baselineDistanceKm"]=walking.baseline;route["distanceKm"]=walking.distance;route["savedDistanceKm"]=std::max(0.,walking.baseline-walking.distance);route["candidatesEvaluated"]=walking.candidates;
+    route["visits"]=Json::Value(Json::arrayValue);route["baselineVisitOrder"]=Json::Value(Json::arrayValue);
+    for(int p:walking.baselineRoute) route["baselineVisitOrder"].append(input.portals[p].guid);
+    int previous=-1;double cumulative=0;
+    const auto visit=[&](int id,int keys,int step){
+        const bool merge=previous==id && !route["visits"].empty();
+        if(!merge) {
+            const auto& p=input.portals[id];Json::Value entry;entry["visit"]=static_cast<int>(route["visits"].size())+1;entry["portal"]=p.guid;entry["portalNumber"]=numbers[id];entry["inputId"]=id;entry["name"]=overlayName(p);entry["lat"]=p.lat;entry["lng"]=p.lng;
+            const double distance=previous<0 ? 0.:geometry.distanceMeters(edgeKey(previous,id))/1000.;cumulative+=distance;
+            entry["walkFromPreviousKm"]=distance;entry["cumulativeKm"]=cumulative;entry["keysToFarm"]=0;entry["linkSteps"]=Json::Value(Json::arrayValue);route["visits"].append(entry);
+        }
+        auto& entry=route["visits"][route["visits"].size()-1];entry["keysToFarm"]=entry["keysToFarm"].asInt()+keys;
+        if(step>0) {entry["linkSteps"].append(step);plan["steps"][step-1]["visit"]=entry["visit"];}
+        previous=id;
+    };
+    if(walking.start>=0) visit(walking.start,0,0);
+    for(int p:walking.farms) visit(p,walking.farmKeys[p],0);
+    for(std::size_t i=0;i<execution.order.size();++i) visit(execution.origins[i],0,static_cast<int>(i)+1);
+    route["distanceKm"]=cumulative;
+    route["savedDistanceKm"]=std::max(0.,walking.baseline-cumulative);
+    route["selectedStartInputId"]=route["visits"].empty() ? Json::Value():route["visits"][0]["inputId"];
+    route["visitCount"]=static_cast<int>(route["visits"].size());
+}
+
+Json::Value fixedLayoutPlan(const Json::Value& document,const Json::Value& drawings,const Json::Value& bookmarks,const std::string& module,int startId,const Json::Value& seed) {
+    const Input input=documentInput(document);const auto edges=drawingEdges(input,drawings);const ExecutionGeometry geometry(input,edges);
+    Fan execution;
+    const int targetFields=static_cast<int>(geometry.triangles(geometry.graph).size());
+    std::vector<std::pair<std::string,int>> labels;std::map<std::string,int> ids;
+    for(const auto& p:input.portals) ids[p.guid]=p.inputId;
+    Json::Value hcfLabels(Json::objectValue);
+    bool sourceReused=false;
+    if(input.sourcePlan["steps"].isArray()) {
+        std::set<Edge> retained,expected,actual;
+        for(auto e:input.existingLinks) retained.insert(edgeKey(e.first,e.second));
+        for(auto e:edges) if(!retained.count(e)) expected.insert(e);
+        std::vector<Edge> sourceOrder;std::vector<int> sourceOrigins;bool valid=true;
+        for(const auto& step:input.sourcePlan["steps"]) {
+            const auto a=step["from"].asString(),b=step["to"].asString();
+            if(!ids.count(a) || !ids.count(b)) {valid=false;break;}
+            const auto e=edgeKey(ids[a],ids[b]);sourceOrder.push_back(e);sourceOrigins.push_back(ids[a]);actual.insert(e);
+        }
+        if(valid && actual==expected && actual.size()==sourceOrder.size()) sourceReused=replay(geometry,sourceOrder,execution,&sourceOrigins);
+    }
+    if(bookmarks["portals"].isObject()) for(const auto& folder:bookmarks["portals"].getMemberNames()) {
+        const auto& entries=bookmarks["portals"][folder]["bkmrk"];
+        if(!entries.isObject()) continue;
+        for(const auto& key:entries.getMemberNames()) {
+            const std::string ref=entries[key]["guid"].asString();
+            if(ids.count(ref) && key.size()>1 && key[0]>='A' && key[0]<='G' && key.find_first_not_of("0123456789",1)==std::string::npos) {labels.push_back({key,ids[ref]});hcfLabels[key]=ref;}
+        }
+    }
+    // HCF's inside-first vertex order is an additional scheduling seed.
+    if(!labels.empty() && !(sourceReused && module=="single")) {
+        std::sort(labels.begin(),labels.end(),[](const std::pair<std::string,int>& a,const std::pair<std::string,int>& b){return a.first[0]!=b.first[0] ? a.first[0]>b.first[0]:a.first<b.first;});
+        std::vector<int> rank(geometry.n,0);for(std::size_t i=0;i<labels.size();++i) rank[labels[i].second]=static_cast<int>(i);
+        std::set<Edge> retained;for(auto e:input.existingLinks) retained.insert(edgeKey(e.first,e.second));
+        std::vector<Edge> order;for(auto e:edges) if(!retained.count(e)) order.push_back(e);
+        std::sort(order.begin(),order.end(),[&](Edge a,Edge b){const int x=std::max(rank[a.first],rank[a.second]),y=std::max(rank[b.first],rank[b.second]);return x!=y ? x<y:a<b;});
+        replay(geometry,order,execution);
+    }
+    for(int mode=0;mode<10 && !(sourceReused && module=="single");++mode) {
+        replay(geometry,executionOrder(geometry,edges,mode),execution);
+        int fields=static_cast<int>(execution.initialFields.size());for(const auto& made:execution.made) fields+=static_cast<int>(made.size());
+        if(fields==targetFields) break;
+    }
+    if(execution.ap<0 || execution.order.empty()) throw std::runtime_error("No executable new-link plan for this layout under retained fields and outgoing capacity.");
+    int actualFields=static_cast<int>(execution.initialFields.size());for(const auto& made:execution.made) actualFields+=static_cast<int>(made.size());
+    if((module=="hcf" || module=="morekeys" || module=="reswue" || module=="single") && hcfLabels.isMember("A1") && actualFields!=targetFields) throw std::runtime_error("This candidate cannot form every requested HCF field with the retained links.");
+    Json::Value result;auto& plan=result["plan"];plan["schemaVersion"]=2;plan["module"]=module;plan["inputFormat"]=input.maxfield ? "maxfield":"bookmarks";
+    plan["sourceExecutionReused"]=sourceReused;
+    plan["bookmarksAvailable"]=!input.maxfield;plan["agentNumber"]=1;plan["inputPortalCount"]=static_cast<int>(input.portals.size());plan["selectedPortalCount"]=static_cast<int>(std::count(geometry.active.begin(),geometry.active.end(),true));
+    plan["anchorGuid"]=Json::Value();plan["anchorRef"]=Json::Value();plan["anchorInputId"]=Json::Value();plan["allPortalsConnectedToAnchor"]=false;
+    plan["existingLinks"]=Json::Value(Json::arrayValue);plan["existingLinkCount"]=static_cast<int>(input.existingLinks.size());plan["portalOrder"]=Json::Value(Json::arrayValue);
+    std::vector<int> numbers(input.portals.size());std::iota(numbers.begin(),numbers.end(),0);
+    for(const auto& p:document["sourcePlan"]["portals"]) numbers[p["inputId"].asInt()]=p["number"].asInt();
+    for(const auto& p:input.portals) {
+        Json::Value record;record["number"]=numbers[p.inputId];record["inputId"]=p.inputId;record["ref"]=p.guid;record["guid"]=p.realGuid ? Json::Value(p.guid):Json::Value();record["name"]=overlayName(p);record["latlng"]=p.latlng;
+        record["keysAvailable"]=p.keys;record["keysProvided"]=p.keysProvided;record["sbul"]=p.sbul;record["selected"]=geometry.active[p.inputId];plan["portals"].append(record);if(geometry.active[p.inputId]) plan["portalOrder"].append(p.guid);
+    }
+    for(auto e:input.existingLinks) {Json::Value record;record["from"]=input.portals[e.first].guid;record["to"]=input.portals[e.second].guid;record["fromNumber"]=numbers[e.first];record["toNumber"]=numbers[e.second];plan["existingLinks"].append(record);}
+    plan["apPerLink"]=linkAP;plan["apPerField"]=fieldAP;
+    const long long bound=static_cast<long long>(execution.order.size())*linkAP+static_cast<long long>(targetFields-execution.initialFields.size())*fieldAP;
+    plan["apUpperBound"]=Json::Int64(bound);plan["apGap"]=Json::Int64(bound-execution.ap);plan["optimal"]=bound==execution.ap;plan["apUpperBoundScope"]="selected_layout";plan["optimizationStatus"]=bound==execution.ap ? "proven_for_selected_layout":"best_found";
+    result["bookmarks"]=Json::Value(Json::objectValue);
+    if(!input.maxfield && bookmarks.isObject()) result["bookmarks"]=bookmarks;
+    else {result["bookmarks"]["portals"]["idOthers"]["label"]="Selected Portals";result["bookmarks"]["portals"]["idOthers"]["state"]=0;result["bookmarks"]["portals"]["idOthers"]["bkmrk"]=Json::Value(Json::objectValue);}
+    result["bookmarks"]["maps"]["idOthers"]["label"]="Others";result["bookmarks"]["maps"]["idOthers"]["state"]=0;result["bookmarks"]["maps"]["idOthers"]["bkmrk"]=Json::Value(Json::objectValue);
+    if(!input.maxfield) {
+        std::set<std::string> included;
+        for(const auto& folder:result["bookmarks"]["portals"].getMemberNames()) for(const auto& value:result["bookmarks"]["portals"][folder]["bkmrk"]) if(value["guid"].isString()) included.insert(value["guid"].asString());
+        for(const auto& p:input.portals) if(geometry.active[p.inputId] && !included.count(p.guid)) result["bookmarks"]["portals"]["idOthers"]["bkmrk"]["retained-"+std::to_string(p.inputId)]=bookmark(p);
+    }
+    if(!hcfLabels.empty()) {plan["structure"]="hcf";plan["hcfLabels"]=hcfLabels;}
+    const WalkingResult walking=optimizeWalking(geometry,execution,startId,seed);
+    fillExecution(result,input,geometry,execution,walking);return result;
+}
+
+void addFanWalking(Json::Value& result,const Input& input,const Fan& original,int startId) {
+    std::vector<Edge> edges=original.order;for(auto e:input.existingLinks) edges.push_back(edgeKey(e.first,e.second));
+    ExecutionGeometry geometry(input,edges);Fan execution=original;
+    const auto walking=optimizeWalking(geometry,execution,startId);
+    result["plan"]["schemaVersion"]=2;result["plan"]["module"]="fan";result["plan"]["apUpperBoundScope"]="all_portals_fixed_anchor";
+    fillExecution(result,input,geometry,execution,walking);
 }
 
 std::string csvName(const std::string& name) {
@@ -626,8 +702,8 @@ void writeResults(const Json::Value& result, const std::string& outputPath, bool
     });
 #endif
     if (filename == "agent_assignments.txt" || filename == "agent_1_assignment.txt" ||
-        filename == "agent_assignments.csv") {
-        throw std::runtime_error("Assignment filenames are reserved; use --output fan-result.txt.");
+        filename == "agent_assignments.csv" || filename == "walking-route.csv" || filename == "walking-route.txt" || filename == "walking-route.drawtools.json") {
+        throw std::runtime_error("Generated filenames are reserved; use --output fan-result.txt.");
     }
     const Json::Value& plan = result["plan"];
     std::map<std::string, Json::Value> portals;
@@ -658,11 +734,37 @@ void writeResults(const Json::Value& result, const std::string& outputPath, bool
     report << "Bookmarks JSON:\n" << Json::writeString(writer, result["bookmarks"]) << "\n\n"
            << "DrawTools JSON:\n" << Json::writeString(writer, result["drawtools"]) << "\n\n"
            << "Plan JSON:\n" << Json::writeString(writer, plan) << '\n';
-    const std::vector<std::pair<std::string, std::string>> assignments = {
+    std::vector<std::pair<std::string, std::string>> assignments = {
         {directory + "agent_assignments.txt", "Agent Linking Assignments: links should be made in this order\n\n" + textHeader + rows.str()},
         {directory + "agent_1_assignment.txt", "Agent 1 Linking Assignment: links should be made in this order\n\n" + textHeader + rows.str()},
         {directory + "agent_assignments.csv", csv.str()}
     };
+    std::ostringstream walkingCsv,walkingText;
+    walkingCsv<<"Visit,PortalNum,PortalName,Lat,Lng,KeysToFarm,LinkSteps,WalkFromPreviousKm,CumulativeKm\n";
+    walkingText<<"Walking route (great-circle distance estimate; collect missing keys before linking)\n";
+    walkingText<<"Distance km: "<<plan["walkingRoute"]["distanceKm"].asDouble()<<"; baseline km: "<<plan["walkingRoute"]["baselineDistanceKm"].asDouble()<<"\n\n";
+    Json::Value routeLine;routeLine["type"]="polyline";routeLine["color"]="#33CC66";routeLine["latLngs"]=Json::Value(Json::arrayValue);
+    for(const auto& visit:plan["walkingRoute"]["visits"]) {
+        std::ostringstream steps;bool first=true;
+        for(const auto& step:visit["linkSteps"]) {if(!first) steps<<' ';steps<<step.asInt();first=false;}
+        walkingCsv<<visit["visit"].asInt()<<','<<visit["portalNumber"].asInt()<<','<<csvName(visit["name"].asString())<<','<<std::setprecision(12)<<visit["lat"].asDouble()<<','<<visit["lng"].asDouble()<<','<<visit["keysToFarm"].asInt()<<','<<csvName(steps.str())<<','<<visit["walkFromPreviousKm"].asDouble()<<','<<visit["cumulativeKm"].asDouble()<<'\n';
+        walkingText<<visit["visit"].asInt()<<". #"<<visit["portalNumber"].asInt()<<' '<<visit["name"].asString()<<" | farm "<<visit["keysToFarm"].asInt()<<" | links "<<steps.str()<<" | cumulative km "<<visit["cumulativeKm"].asDouble()<<'\n';
+        Json::Value point;point["lat"]=visit["lat"];point["lng"]=visit["lng"];routeLine["latLngs"].append(point);
+    }
+    Json::Value routeDrawing(Json::arrayValue);if(routeLine["latLngs"].size()>1) routeDrawing.append(routeLine);
+    assignments.push_back({directory+"walking-route.csv",walkingCsv.str()});
+    assignments.push_back({directory+"walking-route.txt",walkingText.str()});
+    assignments.push_back({directory+"walking-route.drawtools.json",Json::writeString(writer,routeDrawing)});
+    // Protect every input from every generated sibling file, including route seeds.
+    std::vector<std::string> targets={outputPath};for(const auto& file:assignments) targets.push_back(file.first);
+    for(const auto& source:plan["sourcePaths"]) for(const auto& target:targets) {
+        std::string a=fanfield::files::absolute(source.asString()),b=fanfield::files::absolute(target);
+#ifdef _WIN32
+        const auto lowercase=[](unsigned char c){return static_cast<char>(std::tolower(c));};
+        std::transform(a.begin(),a.end(),a.begin(),lowercase);std::transform(b.begin(),b.end(),b.begin(),lowercase);
+#endif
+        if(a==b) throw std::runtime_error("Output would overwrite an input file; choose another directory.");
+    }
     // A UTF-8 byte bound is conservative relative to Overlay's 5M Java-char
     // bound. With <=1000 portals, link counts are already below its 10K cap.
     for (const auto& file : assignments) if (file.second.size() > 5000000) {
@@ -670,7 +772,7 @@ void writeResults(const Json::Value& result, const std::string& outputPath, bool
     }
     fanfield::files::write(outputPath, report.str());
     for (const auto& file : assignments) fanfield::files::write(file.first, file.second);
-    if (verbose) for (const auto& file : assignments) std::cout << "Overlay: " << file.first << '\n';
+    if (verbose) for (const auto& file : assignments) std::cout << (fanfield::files::filename(file.first).compare(0,13,"walking-route")==0 ? "Walking route: ":"Overlay: ") << file.first << '\n';
 }
 
 void usage() {
@@ -678,30 +780,43 @@ void usage() {
                  "       fan-choose --input maxfield-portals.txt --list-portals\n"
                  "Text input: Maxfield Portal Exporter name; Intel URL; optional keys; optional SBUL.\n"
                  "Portal IDs start at 0 and follow Portal rows; comments and EXISTING_LINK do not count.\n"
-                 "Retained links must fit the open fan and are excluded from new assignments.\n"
+                 "All Portals must connect to the anchor; maximize 313/link + 1250/field AP.\n"
+                 "Retained links are preserved and excluded from new assignments and AP.\n"
                  "Bookmarks JSON is also accepted: --anchor GUID, or the sole portal in idA.\n"
                  "Output sections: Bookmarks JSON, DrawTools JSON, Plan JSON.\n"
                  "Also writes agent_assignments.txt, agent_1_assignment.txt and\n"
                  "agent_assignments.csv beside the report (single Agent 1).\n"
+                 "Also writes walking-route.txt / .csv / .drawtools.json.\n"
+                 "--start-id N fixes the walking start; default is a free start.\n"
                  "Use a separate output directory for each plan.\n";
 }
 } // namespace
 
 Json::Value fanfield::inspect(const std::string& inputPath) {
-    const Input input = readInput(inputPath, "", -1, true);
+    return inspectContent(fanfield::files::read(inputPath));
+}
+
+Json::Value fanfield::inspectContent(const std::string& content) {
+    const Input input = readContent(content, "", -1, true);
     Json::Value result(Json::objectValue);
     result["inputFormat"] = input.maxfield ? "maxfield" : "bookmarks";
     result["existingLinkCount"] = static_cast<int>(input.existingLinks.size());
     result["suggestedAnchorId"] = -1;
     result["portals"] = Json::Value(Json::arrayValue);
+    result["existingLinks"] = Json::Value(Json::arrayValue);
+    if(input.sourcePlan.isObject()) result["sourcePlan"]=input.sourcePlan;
+    for(auto e:input.existingLinks) {Json::Value link;link["fromId"]=e.first;link["toId"]=e.second;result["existingLinks"].append(link);}
     for (const auto& portal : input.portals) {
         Json::Value entry(Json::objectValue);
         entry["id"] = portal.inputId;
+        entry["ref"] = portal.guid;
+        entry["guid"] = portal.realGuid ? Json::Value(portal.guid) : Json::Value();
         entry["name"] = overlayName(portal);
         entry["lat"] = portal.lat;
         entry["lng"] = portal.lng;
         entry["latlng"] = portal.latlng;
         entry["keys"] = portal.keys;
+        entry["keysProvided"] = portal.keysProvided;
         entry["sbul"] = portal.sbul;
         if (portal.guid == input.anchorGuid) result["suggestedAnchorId"] = portal.inputId;
         result["portals"].append(entry);
@@ -709,10 +824,15 @@ Json::Value fanfield::inspect(const std::string& inputPath) {
     return result;
 }
 
-Json::Value fanfield::preview(const std::string& inputPath, int anchorId) {
+Json::Value fanfield::preview(const std::string& inputPath, int anchorId, int startId) {
     if (anchorId < 0) throw std::runtime_error("Select an anchor first.");
     const Input input = readInput(inputPath, "", anchorId, false);
-    return makeResult(input, solve(input));
+    const Fan fan=solve(input);Json::Value result=makeResult(input,fan);
+    addFanWalking(result,input,fan,startId);result["plan"]["sourcePaths"].append(fanfield::files::absolute(inputPath));return result;
+}
+
+Json::Value fanfield::planGeometry(const Json::Value& document,const Json::Value& drawings,const Json::Value& bookmarks,const std::string& module,int startId,const Json::Value& seed) {
+    return fixedLayoutPlan(document,drawings,bookmarks,module,startId,seed);
 }
 
 void fanfield::exportPlan(const Json::Value& result, const std::string& outputPath) {
@@ -722,13 +842,13 @@ void fanfield::exportPlan(const Json::Value& result, const std::string& outputPa
 int fanfield::runCli(int argc, char** argv) {
     try {
         std::string inputPath = "maxfield-portals.txt", outputPath = "fan-result.txt", anchorGuid;
-        int anchorId = -1;
+        int anchorId = -1,startId=-1;
         bool listing = false;
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
             if (option == "--help" || option == "-h") { usage(); return 0; }
             if (option == "--list-portals") { listing = true; continue; }
-            if (option != "--input" && option != "--output" && option != "--anchor" && option != "--anchor-id") {
+            if (option != "--input" && option != "--output" && option != "--anchor" && option != "--anchor-id" && option != "--start-id") {
                 throw std::runtime_error("Unknown option: " + option);
             }
             if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
@@ -739,6 +859,7 @@ int fanfield::runCli(int argc, char** argv) {
             if (option == "--input") inputPath = value;
             else if (option == "--output") outputPath = value;
             else if (option == "--anchor-id") anchorId = nonNegativeInteger(value, "Anchor ID");
+            else if (option == "--start-id") startId = nonNegativeInteger(value, "Start ID");
             else anchorGuid = value;
         }
         if (!anchorGuid.empty() && anchorId >= 0) throw std::runtime_error("Use only one of --anchor and --anchor-id.");
@@ -752,14 +873,17 @@ int fanfield::runCli(int argc, char** argv) {
             return 0;
         }
         const Fan fan = solve(input);
-        const Json::Value result = makeResult(input, fan);
+        Json::Value result = makeResult(input, fan);
+        addFanWalking(result,input,fan,startId);result["plan"]["sourcePaths"].append(fanfield::files::absolute(inputPath));
         writeResults(result, outputPath);
-        std::cout << "Anchor ID: " << fan.anchor.inputId << " (" << overlayName(fan.anchor) << ")\nFields: " << fan.rays.size() - 1
+        std::cout << "Anchor ID: " << fan.anchor.inputId << " (" << overlayName(fan.anchor) << ")\nFields: " << result["plan"]["fieldCount"].asInt()
                   << "\nNew fields: " << result["plan"]["newFieldCount"].asInt()
                   << "\nLinks: " << result["plan"]["linkCount"].asInt()
                   << "\nRetained links: " << input.existingLinks.size()
-                  << "\nSkipped coincident portals: " << fan.skippedCoincident
-                  << "\nSkipped same-bearing portals: " << fan.skippedSameBearing
+                  << "\nAll Portals connected to anchor: " << input.portals.size()
+                  << "\nAP: " << fan.ap << " / upper bound " << fan.upperAP
+                  << " (" << (fan.optimal ? "proven optimal" : "best found; optimum not proven") << ")"
+                  << "\nWalking km: "<<result["plan"]["walkingRoute"]["distanceKm"].asDouble()<<" (baseline "<<result["plan"]["walkingRoute"]["baselineDistanceKm"].asDouble()<<")"
                   << "\nResult: " << outputPath << "\n";
         if (input.maxfield) std::cout << "Text input has no Portal GUIDs; use DrawTools JSON for the map.\n";
         return 0;

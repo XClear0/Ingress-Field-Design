@@ -13,7 +13,7 @@
 
 namespace fanfield { namespace ui {
 enum class KeyKind { None, Character, Up, Down, Left, Right, Home, End, PageUp, PageDown,
-                     Enter, Escape, Backspace, Clear, Tab, F1, F2, F3, F5, F6, Resize, Quit };
+                     Enter, Escape, Backspace, Clear, Tab, F1, F2, F3, F4, F5, F6, Resize, Quit };
 struct Key {
     KeyKind kind;
     std::string text;
@@ -221,6 +221,7 @@ public:
             case VK_RETURN: return {KeyKind::Enter}; case VK_ESCAPE: return {KeyKind::Escape};
             case VK_BACK: return {KeyKind::Backspace}; case VK_TAB: return {KeyKind::Tab};
             case VK_F1: return {KeyKind::F1}; case VK_F2: return {KeyKind::F2}; case VK_F3: return {KeyKind::F3};
+            case VK_F4: return {KeyKind::F4};
             case VK_F5: return {KeyKind::F5}; case VK_F6: return {KeyKind::F6};
         }
         const wchar_t ch = key.uChar.UnicodeChar;
@@ -264,6 +265,7 @@ public:
             if (sequence == "OP" || sequence == "[11~") return {KeyKind::F1};
             if (sequence == "OQ" || sequence == "[12~") return {KeyKind::F2};
             if (sequence == "OR" || sequence == "[13~") return {KeyKind::F3};
+            if (sequence == "OS" || sequence == "[14~") return {KeyKind::F4};
             if (sequence == "[15~") return {KeyKind::F5};
             if (sequence == "[17~") return {KeyKind::F6};
             if (sequence == "[200~" || sequence == "[201~") return {};

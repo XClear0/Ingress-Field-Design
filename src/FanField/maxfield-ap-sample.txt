@@ -1,0 +1,6 @@
+# Every other Portal must connect to the selected anchor (ID 0).
+# The inner Portal permits 6 links and 4 fields: 6878 base AP.
+Anchor; https://intel.ingress.com/intel?pll=0,0
+North; https://intel.ingress.com/intel?pll=0.009,0
+East; https://intel.ingress.com/intel?pll=0,0.009
+Inner; https://intel.ingress.com/intel?pll=0.002,0.002

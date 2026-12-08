@@ -23,6 +23,8 @@
 #define all(a) a.begin(), a.end()
 #define pb push_back
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 struct node
@@ -194,8 +196,9 @@ inline void importWay(const char *localFileName) // 读入JSON
 	fclose(stdout);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    ifd::initBatch(argc, argv);
 	getOpinion();
 	importBookmarks("bookmark.txt");
 	importWay("way.txt");

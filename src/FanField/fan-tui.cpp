@@ -36,7 +36,7 @@ struct App {
     Json::Value document, result;
     std::vector<int> matches;
     std::vector<files::Entry> entries;
-    int cursor = 0, scroll = 0, anchor = -1, view = 0, page = 0, fileCursor = 0, fileScroll = 0;
+    int cursor = 0, scroll = 0, anchor = -1, startId = -1, view = 0, page = 0, fileCursor = 0, fileScroll = 0;
     bool error = false, outputExplicit = false, running = true;
     Mode mode = Mode::Browse;
 
@@ -55,7 +55,7 @@ struct App {
     }
     void load(const std::string& path) {
         mode = Mode::Browse;
-        document = Json::Value(); result = Json::Value(); anchor = -1; query.clear(); matches.clear();
+        document = Json::Value(); result = Json::Value(); anchor = -1; startId = -1; query.clear(); matches.clear();
         try {
             input = files::absolute(path);
             contents = files::read(input);
@@ -73,8 +73,8 @@ struct App {
             if (!loaded()) throw std::runtime_error("Open a Portal file with F2 first.");
             if (anchor < 0) throw std::runtime_error("Highlight a Portal and press Enter to choose the anchor.");
             if (files::read(input) != contents) throw std::runtime_error("Input changed on disk. Reopen it with F2 before planning.");
-            result = fanfield::preview(input, anchor);
-            message("Preview ready. Tab: map / links / keys. F6 / G: export all four files.");
+            result = fanfield::preview(input, anchor, startId);
+            message("Preview ready. Tab: map / links / keys / route. F6 / G: export all seven files.");
         } catch (const std::exception& failure) { message(failure.what(), true); }
     }
     void chooseAnchor() {
@@ -96,7 +96,7 @@ struct App {
             ) throw std::runtime_error("Choose a different output directory; the report would overwrite your input.");
             files::makeDirectories(files::absolute(output));
             fanfield::exportPlan(result, target);
-            message("EXPORTED 4 files: " + files::absolute(output) + " | agent_assignments.txt / .csv are ready for Overlay.");
+            message("EXPORTED 7 files: " + files::absolute(output) + " | Overlay assignments + walking route.");
         } catch (const std::exception& failure) { message(failure.what(), true); }
     }
     void browse(const std::string& directory) {
@@ -165,6 +165,8 @@ struct App {
         else if (key.kind == KeyKind::F2 || character == "o") openFiles();
         else if (key.kind == KeyKind::F3 || character == "d") { draft = output; mode = Mode::OutputPath; }
         else if (character == "/") mode = Mode::Search;
+        else if (character == "s" && !matches.empty()) {startId=document["portals"][matches[cursor]]["id"].asInt();if(anchor>=0) preview();else message("Walking start set to #"+std::to_string(startId));}
+        else if (character == "x") {startId=-1;if(anchor>=0) preview();else message("Walking start is free.");}
         else if (key.kind == KeyKind::Escape) { query.clear(); filter(); }
         else if (key.kind == KeyKind::Up || character == "k") move(-1);
         else if (key.kind == KeyKind::Down || character == "j") move(1);
@@ -175,7 +177,7 @@ struct App {
         else if (key.kind == KeyKind::Enter) chooseAnchor();
         else if (key.kind == KeyKind::F5 || character == "r") { if (anchor < 0) chooseAnchor(); else preview(); }
         else if (key.kind == KeyKind::F6 || character == "g") exportFiles();
-        else if (key.kind == KeyKind::Tab) { view = (view + 1) % 3; page = 0; }
+        else if (key.kind == KeyKind::Tab) { view = (view + 1) % 4; page = 0; }
         else if (character == "]") ++page;
         else if (character == "[") page = std::max(0, page - 1);
     }
@@ -265,7 +267,7 @@ Screen render(App& app, int width, int height) {
     }
     if (app.matches.empty()) screen.text(3, 9, app.loaded() ? "No matches. Esc clears the filter." : "Open a Portal file with F2 / O.", muted, left - 4);
     const int rx = left + 2;
-    screen.box(rx, 5, right, 7, "PLAN SUMMARY");
+    screen.box(rx, 5, right, 8, "PLAN SUMMARY");
     const Json::Value& plan = static_cast<const Json::Value&>(app.result)["plan"];
     std::string anchorName = "none - Enter chooses highlighted Portal";
     for (const auto& portal : app.document["portals"]) if (portal["id"].asInt() == app.anchor) anchorName = "#" + std::to_string(app.anchor) + " " + portal["name"].asString();
@@ -275,14 +277,15 @@ Screen render(App& app, int width, int height) {
         screen.text(rx + 2, 8, "Links  " + std::to_string(plan["linkCount"].asInt()) + " new / " + std::to_string(plan["existingLinkCount"].asInt()) + " retained", Style(), right - 4);
         int farm = 0; for (const auto& portal : plan["portals"]) farm += portal["keysToFarm"].asInt();
         screen.text(rx + 2, 9, "Keys   " + std::to_string(plan["linkCount"].asInt()) + " needed / " + std::to_string(farm) + " to farm", Style(farm ? 214 : 159), right - 4);
-        screen.text(rx + 2, 10, "Span " + fixed(plan["spanDegrees"].asDouble()) + " deg  |  " + fixed(plan["totalLinkDistanceKm"].asDouble(), 2) + " km links", muted, right - 4);
+        screen.text(rx + 2, 10, "AP " + std::to_string(plan["ap"].asInt64()) + " / " + std::to_string(plan["apUpperBound"].asInt64()) + (plan["optimal"].asBool() ? " OPTIMAL" : " BEST FOUND"), accent, right - 4);
+        screen.text(rx + 2, 11, "Walk " + fixed(plan["walkingRoute"]["distanceKm"].asDouble(),2) + " km | start " + (app.startId<0 ? "free" : "#"+std::to_string(app.startId)), accent, right - 4);
     } else {
         screen.text(rx + 2, 8, "Enter: anchor + preview", accent, right - 4);
         screen.text(rx + 2, 9, "Preview does not write files.", muted, right - 4);
         screen.text(rx + 2, 10, "Retained links: " + std::to_string(app.document["existingLinkCount"].asInt()), muted, right - 4);
     }
-    const int top = 12, bodyHeight = height - 16;
-    screen.box(rx, top, right, bodyHeight, app.view == 0 ? "MAP  [Tab: LINKS / KEYS]" : app.view == 1 ? "LINKS  [Tab: KEYS]" : "KEYS  [Tab: MAP]");
+    const int top = 13, bodyHeight = height - 17;
+    screen.box(rx, top, right, bodyHeight, app.view == 0 ? "MAP  [Tab: LINKS / KEYS]" : app.view == 1 ? "LINKS  [Tab: KEYS]" : app.view == 2 ? "KEYS  [Tab: ROUTE]" : "WALKING ROUTE  [Tab: MAP]");
     if (app.view == 0) {
         if (app.error && !app.ready()) {
             const auto detail = wrapped(app.status, right - 4);
@@ -293,9 +296,9 @@ Screen render(App& app, int width, int height) {
         screen.text(rx + 2, top + 2, "Choose an anchor to preview results.", muted, right - 4);
     } else {
         const int count = std::max(1, bodyHeight - 4);
-        const auto& records = app.view == 1 ? plan["steps"] : plan["portals"];
+        const auto& records = app.view == 1 ? plan["steps"] : app.view == 2 ? plan["portals"] : plan["walkingRoute"]["visits"];
         app.page = std::max(0, std::min(app.page, std::max(0, (static_cast<int>(records.size()) - 1) / count)));
-        screen.text(rx + 2, top + 1, app.view == 1 ? "STEP   FROM -> TO" : "ID   NEED / HAVE / FARM", accent, right - 4);
+        screen.text(rx + 2, top + 1, app.view == 1 ? "STEP   FROM -> TO" : app.view == 2 ? "ID   NEED / HAVE / FARM" : "VISIT  PORTAL  FARM  DISTANCE", accent, right - 4);
         for (int i = 0; i < count && app.page * count + i < static_cast<int>(records.size()); ++i) {
             const auto& record = records[app.page * count + i];
             std::string text;
@@ -306,7 +309,8 @@ Screen render(App& app, int width, int height) {
                     if (portal["ref"] == record["to"]) to = "#" + std::to_string(portal["number"].asInt()) + " " + portal["name"].asString();
                 }
                 text = std::to_string(record["step"].asInt()) + "  " + from + " -> " + to;
-            } else text = "#" + std::to_string(record["number"].asInt()) + "  " + std::to_string(record["keysRequired"].asInt()) + " / " + std::to_string(record["keysAvailable"].asInt()) + " / " + std::to_string(record["keysToFarm"].asInt()) + "  " + record["name"].asString();
+            } else if (app.view == 3) text = std::to_string(record["visit"].asInt()) + "  #" + std::to_string(record["portalNumber"].asInt()) + "  farm " + std::to_string(record["keysToFarm"].asInt()) + "  " + fixed(record["cumulativeKm"].asDouble(), 2) + " km  " + record["name"].asString();
+            else text = "#" + std::to_string(record["number"].asInt()) + "  " + std::to_string(record["keysRequired"].asInt()) + " / " + std::to_string(record["keysAvailable"].asInt()) + " / " + std::to_string(record["keysToFarm"].asInt()) + "  " + record["name"].asString();
             screen.text(rx + 2, top + 2 + i, text, Style(), right - 4);
         }
         screen.text(rx + 2, top + bodyHeight - 2, "[ / ] page  " + std::to_string(app.page + 1), muted, right - 4);
@@ -314,9 +318,9 @@ Screen render(App& app, int width, int height) {
     screen.fill(0, height - 3, width, Style(app.error ? 217 : 157, app.error ? 52 : 22));
     screen.text(1, height - 3, (app.error ? "ERROR: " : "") + app.status, Style(app.error ? 217 : 157, app.error ? 52 : 22), width - 2);
     screen.text(1, height - 2, "F2/O Open  F3/D Output  / Filter  Enter Anchor  F5/R Preview  F6/G Export", Style(250), width - 2);
-    screen.text(1, height - 1, "Arrows/J/K Move  PgUp/PgDn  Tab View  [/] Results  F1 Help  Q Quit", muted, width - 2);
+    screen.text(1, height - 1, "Arrows/J/K Move  Tab View  S Start  X Free  [/] Page  F1 Help  Q Quit", muted, width - 2);
     if (app.mode == App::Mode::Files || app.mode == App::Mode::InputPath || app.mode == App::Mode::OutputPath || app.mode == App::Mode::Help) {
-        const int w = std::min(width - 8, 100), h = app.mode == App::Mode::Files ? height - 8 : app.mode == App::Mode::Help ? 18 : 9;
+        const int w = std::min(width - 8, 100), h = app.mode == App::Mode::Files ? height - 8 : app.mode == App::Mode::Help ? 20 : 9;
         const int x = (width - w) / 2, y = (height - h) / 2;
         for (int row = y; row < y + h; ++row) screen.fill(x, row, w, Style());
         screen.box(x, y, w, h, app.mode == App::Mode::Files ? "OPEN PORTAL FILE" : app.mode == App::Mode::Help ? "KEYBOARD HELP" : app.mode == App::Mode::InputPath ? "INPUT FILE / DIRECTORY" : "OUTPUT DIRECTORY");
@@ -340,9 +344,10 @@ Screen render(App& app, int width, int height) {
                 "/            Search Portal name, ID or coordinates",
                 "Enter        Set highlighted Portal as anchor + preview",
                 "F5 / R       Refresh preview; no files written",
-                "F6 / G       Export report + Overlay TXT / CSV files",
-                "Tab          Switch map, ordered links and key shortages",
-                "[ / ]        Page the links or keys view",
+                "F6 / G       Export report, Overlay files and walking route",
+                "Tab          Switch map, links, keys and walking route",
+                "S / X        Set highlighted walking start / free start",
+                "[ / ]        Page the links, keys or route view",
                 "Esc          Clear filter / close dialog",
                 "Ctrl+U       Clear a path or search input",
                 "Q / Ctrl+C   Exit and restore the terminal",

@@ -22,6 +22,8 @@
 #define pi acos(-1)
 #define travel(i) for(PortalLevelList *p=PlistFirst[i]; p; p=p->next) // 遍历第 i 个 List
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 #define maxTotal 1000
@@ -91,7 +93,7 @@ inline double COS()
 			/ sqrt(tmpP[1].x*tmpP[1].x+tmpP[1].y*tmpP[1].y+tmpP[1].z*tmpP[1].z);
 }
 
-inline double Angle(int a, int b, int c) {Spin(0,a,b); Spin(1,c,b); return acos(COS());}
+inline double Angle(int a, int b, int c) {Spin(0,a,b); Spin(1,c,b); return acos(std::max(-1.0,std::min(1.0,COS())));}
 // 计算 a-b-c 在球面上的角度
 
 inline double Area(int a, int b, int c) {return Angle(a,b,c)+Angle(b,c,a)+Angle(c,a,b)-pi;}
@@ -123,8 +125,8 @@ inline void ChangetoPosition(int a)
 	char tmp;
 	iss >> P[a].x0 >> tmp >> P[a].y0;
 	P[a].x=cos(P[a].x0/180.0*pi)*cos(P[a].y0/180.0*pi);
-	P[a].y=sin(P[a].x0/180.0*pi)*cos(P[a].y0/180.0*pi);
-	P[a].z=sin(P[a].y0/180.0*pi);
+	P[a].y=cos(P[a].x0/180.0*pi)*sin(P[a].y0/180.0*pi);
+	P[a].z=sin(P[a].x0/180.0*pi);
 }
 // 把经纬度坐标转成三维坐标
 
@@ -254,14 +256,14 @@ int OPtot; // JSON 内 Line 的数量
 
 inline string D_toString(double a)
 {
-	char buffer[20];
-	sprintf(buffer, "%f", a);
+	char buffer[64];
+	sprintf(buffer, "%.12f", a);
 	return buffer;
 }
 
 inline string I_toString(int a)
 {
-	char buffer[20];
+	char buffer[64];
 	sprintf(buffer, "%d", a);
 	return buffer;
 }
@@ -526,9 +528,10 @@ inline void OutputResult()
 
 
 
-int main()
+int main(int argc, char** argv)
 {
-	system("cls");
+    ifd::initBatch(argc, argv);
+	ifd::clearScreen();
 
 	cout << "请将导出的 Bookmark 储存为 portal.txt 并放置于同目录下" << endl;
 	getchar();
@@ -578,7 +581,7 @@ int main()
 
 				Count[(int)Lv]++; now++;
 				if ((double)(clock()-gap)/CLOCKS_PER_SEC>=0.1)
-					system("cls"), printf("%.6lf%%\n", 100.0*now/tot), gap=clock(); // 每隔 0.1s 显示一次百分比进度
+					ifd::clearScreen(), printf("%.6lf%%\n", 100.0*now/tot), gap=clock(); // 每隔 0.1s 显示一次百分比进度
 			}
 		}
 		if (totR) // 注释同上
@@ -602,12 +605,12 @@ int main()
 
 				Count[(int)Lv]++; now++;
 				if ((double)(clock()-gap)/CLOCKS_PER_SEC>=0.1)
-					system("cls"), printf("%.6lf%%\n", 100.0*now/tot), gap=clock();
+					ifd::clearScreen(), printf("%.6lf%%\n", 100.0*now/tot), gap=clock();
 			}
 		}
 	}
 
-	system("cls");
+	ifd::clearScreen();
 	rep(i, 3, 7) printf("%d 重竹笋解: %d 个\n", i, Count[i]);
 	puts(""); puts("");
 	printf("请问要来份多少重的竹笋？(3-7)\n");

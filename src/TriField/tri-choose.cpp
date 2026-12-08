@@ -21,6 +21,8 @@
 #define pb push_back
 #define pi acos(-1)
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 typedef pair<double,int> Pdi;
@@ -103,20 +105,20 @@ int FieldLevel(int a, int b, int c)
 	rep(i, 1, n) if (i!=a && i!=b && i!=c && inField(a,b,c,i) && (tmp=FieldLevel(b,c,i))>lv[x])
 		lv[x]=tmp, nx[x]=i;
 	if ((double)(clock()-gap)/CLOCKS_PER_SEC>=0.1)
-		system("cls"), printf("%.6lf%%", 100.0*tot/Total), gap=clock();
+		ifd::clearScreen(), printf("%.6lf%%", 100.0*tot/Total), gap=clock();
 	return ++lv[x];
 }
 
 inline string D_toString(double a)
 {
-	char buffer[20];
-	sprintf(buffer, "%f", a);
+	char buffer[64];
+	sprintf(buffer, "%.12f", a);
 	return buffer;
 }
 
 inline string I_toString(int a)
 {
-	char buffer[20];
+	char buffer[64];
 	sprintf(buffer, "%d", a);
 	return buffer;
 }
@@ -199,14 +201,15 @@ inline void OutputResult(int a, int b, int c)
 	fclose(stdout);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    ifd::initBatch(argc, argv);
 	ReadInput("portal.txt"); srand(time(NULL));
 
 	Total=n*(n-1)*(n-2);
 
 	printf("总点数：%d\n倒数第二个 Portal：", n); cout << P[n-1].label << endl;
-	getchar(); system("cls");
+	getchar(); ifd::clearScreen();
 
 	if (n>400)
 	{

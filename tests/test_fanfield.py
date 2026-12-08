@@ -2,6 +2,7 @@
 
 import csv
 import json
+import itertools
 import math
 from pathlib import Path
 import random
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from plan_checks import validate_plan
 
 
 BINARY = str(Path(sys.argv.pop(1)).resolve())
@@ -102,46 +104,33 @@ class FanFieldTests(unittest.TestCase):
                     pending = None
             self.assertEqual(parsed, expected)
 
-    def assert_geometry(self, result, anchor_guid, count):
+    def assert_geometry(self, result, anchor_guid=None, count=None):
+        # Independent replay: validate geometry, the mandatory star, gameplay
+        # field creation, capacity, keys and the reported AP certificate.
         plan = result["Plan JSON:"]
-        self.assertEqual(plan["anchorGuid"], anchor_guid)
-        self.assertEqual(plan["fieldCount"], count)
-        self.assertEqual(plan["linkCount"], 2 * count + 1)
-        self.assertEqual(plan["selectedPortalCount"], count + 2)
-        order = plan["portalOrder"]
-        self.assertEqual(len(order), len(set(order)))
-        self.assertNotIn(anchor_guid, order)
-        selected = {}
-        for folder in result["Bookmarks JSON:"]["portals"].values():
-            for entry in folder["bkmrk"].values():
-                selected[entry["guid"]] = tuple(map(float, entry["latlng"].split(",")))
-        self.assertEqual(set(selected), {anchor_guid, *order})
-        self.assertEqual(plan["fields"], [[anchor_guid, a, b] for a, b in zip(order, order[1:])])
-        expected_steps = []
-        for i, guid in enumerate(order):
-            expected_steps.append((guid, anchor_guid, False))
-            if i:
-                expected_steps.append((guid, order[i - 1], True))
-        self.assertEqual([(s["from"], s["to"], s["closesField"]) for s in plan["steps"]], expected_steps)
-        expected_keys = {anchor_guid: len(order), **{guid: 1 for guid in order[:-1]}}
-        self.assertEqual(plan["keyRequirements"], expected_keys)
-        lines = result["DrawTools JSON:"]
-        self.assertEqual(len(lines), len(expected_steps))
-        for line, (a, b, _) in zip(lines, expected_steps):
-            self.assertEqual(line["type"], "polyline")
-            self.assertEqual([(p["lat"], p["lng"]) for p in line["latLngs"]], [selected[a], selected[b]])
-        # Independently project the sphere and check every pair of disjoint
-        # edges, as well as links passing through another selected portal.
-        lat0, lng0 = map(math.radians, selected[anchor_guid])
-        projected = {anchor_guid: (0.0, 0.0)}
-        for guid, position in selected.items():
-            if guid == anchor_guid:
-                continue
+        if anchor_guid is not None:
+            self.assertEqual(plan["anchorGuid"], anchor_guid)
+        if count is not None:
+            self.assertEqual(plan["fieldCount"], count)
+        anchor = plan["anchorRef"]
+        portals = {p["ref"]: p for p in plan["portals"]}
+        self.assertEqual(len(portals), plan["inputPortalCount"])
+        self.assertEqual(plan["selectedPortalCount"], len(portals))
+        self.assertTrue(all(p["selected"] for p in portals.values()))
+        self.assertTrue(plan["allPortalsConnectedToAnchor"])
+        self.assertEqual(plan["mandatoryAnchorLinkCount"], len(portals) - 1)
+        self.assertEqual(set(plan["portalOrder"]), set(portals) - {anchor})
+        positions = {k: tuple(map(float, p["latlng"].split(","))) for k, p in portals.items()}
+        lat0, lng0 = map(math.radians, positions[anchor])
+        projected = {}
+        for guid, position in positions.items():
             lat, lng = map(math.radians, position)
             delta = lng - lng0
             denom = math.sin(lat0) * math.sin(lat) + math.cos(lat0) * math.cos(lat) * math.cos(delta)
             projected[guid] = (math.cos(lat) * math.sin(delta) / denom,
                                (math.cos(lat0) * math.sin(lat) - math.sin(lat0) * math.cos(lat) * math.cos(delta)) / denom)
+        scale = max(math.hypot(*p) for p in projected.values())
+        projected = {k: (x / scale, y / scale) for k, (x, y) in projected.items()}
 
         def orient(a, b, c):
             ax, ay = projected[a]
@@ -149,26 +138,105 @@ class FanFieldTests(unittest.TestCase):
             cx, cy = projected[c]
             return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 
-        edges = [(a, b) for a, b, _ in expected_steps]
-        for i, (a, b) in enumerate(edges):
-            for c, d in edges[i + 1:]:
+        def inside(triangle, p):
+            a, b, c = triangle
+            signs = [orient(a, b, p), orient(b, c, p), orient(c, a, p)]
+            return min(signs) > 1e-10 or max(signs) < -1e-10
+
+        def distance(a, b):
+            lat1, lng1 = map(math.radians, positions[a])
+            lat2, lng2 = map(math.radians, positions[b])
+            v = math.sin((lat1-lat2)/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin((lng1-lng2)/2)**2
+            return 6371008.8 * 2 * math.asin(min(1, math.sqrt(v)))
+
+        def key(a, b):
+            return tuple(sorted((a, b)))
+
+        graph = {key(s["from"], s["to"]) for s in plan["existingLinks"]}
+        outgoing = {p: 0 for p in portals}
+        for s in plan["existingLinks"]:
+            outgoing[s["from"]] += 1
+        fields = {tuple(sorted((a, b, c))) for a, b, c in itertools.combinations(portals, 3)
+                  if all(key(x, y) in graph for x, y in ((a, b), (b, c), (a, c))) and abs(orient(a, b, c)) > 1e-10}
+        self.assertEqual(len(fields), plan["existingFieldCount"])
+        initial_count = len(fields)
+        keys = {}
+        for number, step in enumerate(plan["steps"], 1):
+            a, b = step["from"], step["to"]
+            self.assertEqual(step["step"], number)
+            self.assertNotIn(key(a, b), graph)
+            self.assertTrue(distance(a, b) < 2000 or not any(inside(f, a) for f in fields), step)
+            choices = [c for c in portals if key(a, c) in graph and key(b, c) in graph]
+            made = []
+            for sign in (-1, 1):
+                side = [c for c in choices if sign * orient(a, b, c) > 1e-10]
+                if side:
+                    c = max(side, key=lambda c: abs(orient(a, b, c)))
+                    made.append(tuple(sorted((a, b, c))))
+            self.assertEqual(step["fieldCount"], len(made))
+            self.assertEqual(step["closesField"], bool(made))
+            self.assertEqual(step["ap"], 313 + 1250 * len(made))
+            self.assertTrue(fields.isdisjoint(made))
+            fields.update(made)
+            outgoing[a] += 1
+            keys[b] = keys.get(b, 0) + 1
+            graph.add(key(a, b))
+        self.assertTrue(all(key(anchor, p) in graph for p in portals if p != anchor))
+        self.assertEqual(plan["keyRequirements"], keys)
+        self.assertEqual(plan["linkCount"], len(plan["steps"]))
+        self.assertEqual(plan["newFieldCount"], len(fields) - initial_count)
+        self.assertEqual(plan["fieldCount"], len(fields))
+        self.assertEqual({tuple(sorted(f)) for f in plan["fields"]}, fields)
+        self.assertEqual(plan["ap"], 313 * len(plan["steps"]) + 1250 * plan["newFieldCount"])
+        self.assertEqual(plan["apGap"], plan["apUpperBound"] - plan["ap"])
+        self.assertGreaterEqual(plan["apGap"], 0)
+        self.assertEqual(plan["optimal"], plan["apGap"] == 0)
+        for ref, p in portals.items():
+            self.assertLessEqual(outgoing[ref], 24 if p["sbul"] else 8)
+            self.assertEqual(p["keysRequired"], keys.get(ref, 0))
+            self.assertEqual(p["keysToFarm"], max(0, keys.get(ref, 0) - p["keysAvailable"]))
+        lines = result["DrawTools JSON:"]
+        self.assertEqual(len(lines), len(graph))
+        for line, step in zip(lines, [*plan["existingLinks"], *plan["steps"]]):
+            self.assertEqual(line["type"], "polyline")
+            self.assertEqual([(p["lat"], p["lng"]) for p in line["latLngs"]], [positions[step["from"]], positions[step["to"]]])
+        for a, b in graph:
+            for c, d in graph:
                 if len({a, b, c, d}) == 4:
-                    crossed = orient(a, b, c) * orient(a, b, d) < 0 and orient(c, d, a) * orient(c, d, b) < 0
-                    self.assertFalse(crossed, (a, b, c, d))
-            for c in selected:
-                if c in (a, b):
+                    self.assertFalse(orient(a, b, c)*orient(a, b, d) < -1e-18 and orient(c, d, a)*orient(c, d, b) < -1e-18, (a, b, c, d))
+            for c in portals:
+                if c in (a, b) or abs(orient(a, b, c)) > 1e-10:
                     continue
-                if abs(orient(a, b, c)) < 1e-16:
-                    ax, ay = projected[a]
-                    bx, by = projected[b]
-                    cx, cy = projected[c]
-                    self.assertGreaterEqual((cx - ax) * (cx - bx) + (cy - ay) * (cy - by), -1e-16)
+                ax, ay = projected[a]
+                bx, by = projected[b]
+                cx, cy = projected[c]
+                self.assertGreaterEqual((cx-ax)*(cx-bx)+(cy-ay)*(cy-by), -1e-10)
 
     def test_sample_and_custom_paths(self):
         sample = json.loads((ROOT / "src/FanField/fan-portal-sample.txt").read_text(encoding="utf-8"))
         result = self.run_plan(sample, "--input", "portal.txt", "--output", "fan-result.txt")
         self.assert_geometry(result, "sample-anchor", 3)
         self.assert_overlay_files(result)
+
+    def test_walking_route_collects_keys_preserves_ap_and_improves_distance(self):
+        source=(ROOT/"src/FanField/maxfield-ap-sample.txt").read_text(encoding="utf-8")
+        result=self.run_plan(source,"--anchor-id","0","--start-id","1")
+        plan=result["Plan JSON:"]
+        validate_plan(self,plan,self.cwd)
+        self.assertEqual(plan["ap"],6878)
+        self.assertEqual(plan["walkingRoute"]["visits"][0]["inputId"],1)
+        self.assertLess(plan["walkingRoute"]["distanceKm"],plan["walkingRoute"]["baselineDistanceKm"]*.99)
+        self.assert_overlay_files(result)
+        # The report itself is a common Portal input, even without GUIDs.
+        again=self.run_plan(plan,"--anchor-id","0","--start-id","1")
+        validate_plan(self,again["Plan JSON:"],self.cwd)
+        self.assertEqual(again["Plan JSON:"]["ap"],plan["ap"])
+
+    def test_walking_projection_keeps_valid_wide_anchor_hemisphere(self):
+        data=document(portal("a",0,0),[portal("east",0,89),portal("near_east",1,88),portal("west",0,-89)])
+        result=self.run_plan(data)
+        self.assert_geometry(result,"a")
+        validate_plan(self,result["Plan JSON:"],self.cwd)
 
     def test_overlay_names_and_csv_escaping(self):
         a, b, c = portal("a", 0, 0), portal("b", 1, 0), portal("c", 0, 1)
@@ -195,7 +263,8 @@ class FanFieldTests(unittest.TestCase):
                                  capture_output=True, timeout=10)
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual({p.name for p in directory.iterdir()}, {
-            "report.txt", "agent_assignments.txt", "agent_1_assignment.txt", "agent_assignments.csv"})
+            "report.txt", "agent_assignments.txt", "agent_1_assignment.txt", "agent_assignments.csv",
+            "walking-route.txt", "walking-route.csv", "walking-route.drawtools.json"})
         self.assertFalse((self.cwd / "agent_assignments.csv").exists())
         for name in ["agent_assignments.txt", "agent_1_assignment.txt", "agent_assignments.csv"]:
             self.assertIn("reserved", self.run_plan(data, "--output", name, success=False))
@@ -208,14 +277,12 @@ class FanFieldTests(unittest.TestCase):
         self.assert_geometry(result, "a", 1)
         self.assertEqual(result["Bookmarks JSON:"]["portals"]["idA"]["bkmrk"]["anchor"]["label"], "固定锚点")
 
-    def test_same_ray_and_coincident_portals_are_excluded(self):
+    def test_same_ray_and_coincident_portals_cannot_be_silently_excluded(self):
         data = document(portal("a", 0, 0), [portal("near", 1, 0), portal("far", 2, 0),
                         portal("east", 0, 1), portal("overlap", 0, 0)])
-        result = self.run_plan(data)
-        self.assert_geometry(result, "a", 1)
-        self.assertEqual(result["Plan JSON:"]["skippedSameBearing"], 1)
-        self.assertEqual(result["Plan JSON:"]["skippedCoincident"], 1)
-        self.assertEqual(set(result["Plan JSON:"]["portalOrder"]), {"near", "east"})
+        self.assertIn("All-Portal constraint", self.run_plan(data, success=False))
+        data["portals"]["idOthers"]["bkmrk"].pop("3")
+        self.assertIn("share an anchor ray", self.run_plan(data, success=False))
 
     def test_duplicate_guids_across_folders(self):
         a, b, c = portal("a", 0, 0), portal("b", 1, 0), portal("c", 0, 1)
@@ -226,10 +293,12 @@ class FanFieldTests(unittest.TestCase):
         data["portals"]["idOthers"]["bkmrk"]["0"] = portal("a", 2, 2)
         self.assertIn("Conflicting", self.run_plan(data, success=False))
 
-    def test_full_circle_has_an_open_cut(self):
+    def test_full_circle_closes_the_rim_for_maximum_ap(self):
         result = self.run_plan(document(portal("a", 0, 0), [portal("n", 1, 0), portal("e", 0, 1),
                                     portal("s", -1, 0), portal("w", 0, -1)]))
-        self.assert_geometry(result, "a", 3)
+        self.assert_geometry(result, "a", 4)
+        self.assertEqual(result["Plan JSON:"]["ap"], 7504)
+        self.assertTrue(result["Plan JSON:"]["optimal"])
         self.assertAlmostEqual(result["Plan JSON:"]["spanDegrees"], 270)
 
     def test_random_layouts_dateline_and_poles(self):
@@ -239,10 +308,134 @@ class FanFieldTests(unittest.TestCase):
                 candidates = [portal(f"p{i:02}", *destination(lat, lng, rng.uniform(0, 360), rng.uniform(.01, 3))) for i in range(32)]
                 data = document(portal("a", lat, lng), candidates)
                 result = self.run_plan(data)
-                self.assert_geometry(result, "a", 31)
+                self.assert_geometry(result, "a")
                 shuffled = candidates[:]
                 rng.shuffle(shuffled)
                 self.assertEqual(result, self.run_plan(document(portal("a", lat, lng), shuffled)))
+
+    def test_nested_portals_gain_more_ap_than_the_old_adjacent_fan(self):
+        result = self.run_plan(document(portal("a", 0, 0), [portal("b", .009, 0),
+                                    portal("c", 0, .009), portal("d", .002, .002)]))
+        self.assert_geometry(result, "a", 4)
+        plan = result["Plan JSON:"]
+        self.assertEqual(plan["linkCount"], 6)
+        self.assertEqual(plan["ap"], 6878)
+        self.assertTrue(plan["optimal"])
+        self.assert_overlay_files(result)
+
+    def test_small_layout_ap_matches_exhaustive_geometric_optimum(self):
+        # Enumerate every noncrossing graph containing the mandatory star,
+        # independently of the planner's triangulation and Euler bounds.
+        rng = random.Random(20261208)
+        for count in (4, 5, 6):
+            for trial in range(4):
+                xy = [(0., 0.)] + [(rng.uniform(-1, 1), rng.uniform(-1, 1)) for _ in range(count-1)]
+                def turn(a, b, c):
+                    ax, ay = xy[a]
+                    bx, by = xy[b]
+                    cx, cy = xy[c]
+                    return (bx-ax)*(cy-ay)-(by-ay)*(cx-ax)
+                def cross(e, f):
+                    a, b = e
+                    c, d = f
+                    return len({a,b,c,d}) == 4 and turn(a,b,c)*turn(a,b,d) < 0 and turn(c,d,a)*turn(c,d,b) < 0
+                star = {(0, p) for p in range(1, count)}
+                optional = [e for e in itertools.combinations(range(1,count),2) if not any(cross(e,s) for s in star)]
+                optimum = 0
+                for mask in range(1 << len(optional)):
+                    graph = star | {e for i,e in enumerate(optional) if mask & (1<<i)}
+                    if any(cross(e,f) for e,f in itertools.combinations(graph,2)):
+                        continue
+                    triangles = sum(all(e in graph for e in itertools.combinations(t,2)) for t in itertools.combinations(range(count),3))
+                    optimum = max(optimum, len(graph)*313 + triangles*1250)
+                # Inverse gnomonic projection preserves the enumerated straight
+                # lines exactly; all links here are shorter than 2000m.
+                coords = [(math.degrees(math.atan2(y*.0001, math.sqrt(1+(x*.0001)**2))), math.degrees(math.atan(x*.0001))) for x,y in xy]
+                data = document(portal("a", *coords[0]), [portal(f"p{i}", *p) for i,p in enumerate(coords[1:])])
+                with self.subTest(count=count, trial=trial):
+                    result = self.run_plan(data)
+                    self.assert_geometry(result)
+                    self.assertEqual(result["Plan JSON:"]["ap"], optimum)
+                    self.assertTrue(result["Plan JSON:"]["optimal"])
+
+    def test_retained_links_force_null_field_instead_of_overcounting_ap(self):
+        rows = [maxfield_row("A", 0, 0), maxfield_row("B", .009, 0),
+                maxfield_row("C", 0, .009), maxfield_row("D", .002, .002)]
+        # Only A-B is missing; C and D are on the same side. Closing A-B
+        # creates the largest field ABC, while ABD remains a null field.
+        rows += [f"EXISTING_LINK; {a}; {b}" for a,b in ((0,2),(0,3),(1,2),(1,3),(2,3))]
+        result = self.run_plan("\n".join(rows), "--anchor-id", "0")
+        self.assert_geometry(result, count=3)
+        plan = result["Plan JSON:"]
+        self.assertEqual(plan["existingFieldCount"], 2)
+        self.assertEqual(plan["newFieldCount"], 1)
+        self.assertEqual(plan["ap"], 1563)
+        self.assertEqual(plan["unavoidableNullFieldCount"], 1)
+        self.assertTrue(plan["optimal"])
+
+    def test_retained_subsets_match_exhaustive_execution_order_optimum(self):
+        # A planar K4 with all links below 2000m has no capacity/distance
+        # restrictions. Appending any omitted edge strictly adds AP, so an
+        # optimum uses all six edges. Enumerate every order for every initial
+        # edge subset to verify the actual game AP, including null fields.
+        xy = [(0,0), (0,9), (9,0), (2,2)]
+        edges = list(itertools.combinations(range(4),2))
+        rows = [maxfield_row(str(i), y*.001, x*.001) for i,(x,y) in enumerate(xy)]
+        def side(a,b,c):
+            return (xy[b][0]-xy[a][0])*(xy[c][1]-xy[a][1])-(xy[b][1]-xy[a][1])*(xy[c][0]-xy[a][0])
+        for mask in range((1<<len(edges))-1):
+            retained = {e for i,e in enumerate(edges) if mask & (1<<i)}
+            missing = [e for e in edges if e not in retained]
+            max_fields = 0
+            for order in itertools.permutations(missing):
+                graph = set(retained)
+                fields = 0
+                for a,b in order:
+                    signs = {1 if side(a,b,c) > 0 else -1 for c in range(4)
+                             if tuple(sorted((a,c))) in graph and tuple(sorted((b,c))) in graph}
+                    fields += len(signs)
+                    graph.add((a,b))
+                max_fields = max(max_fields, fields)
+            text = "\n".join(rows + [f"EXISTING_LINK; {a}; {b}" for a,b in sorted(retained)])
+            with self.subTest(retained=sorted(retained)):
+                result = self.run_plan(text, "--anchor-id", "0")
+                self.assert_geometry(result)
+                self.assertEqual(result["Plan JSON:"]["ap"], 313*len(missing)+1250*max_fields)
+
+    def test_two_portals_and_opposite_spokes_keep_all_portals(self):
+        for candidates, ap in (([portal("b", .01, 0)], 313),
+                               ([portal("b", .01, 0), portal("c", -.01, 0)], 626)):
+            result = self.run_plan(document(portal("a", 0, 0), candidates))
+            self.assert_geometry(result, "a", 0)
+            self.assertEqual(result["Plan JSON:"]["ap"], ap)
+            self.assertTrue(result["Plan JSON:"]["optimal"])
+
+    def test_long_optional_link_under_retained_field_does_not_break_star(self):
+        rows = [maxfield_row("A", 0, 0), maxfield_row("B", .3, 0),
+                maxfield_row("C", 0, .3), maxfield_row("D", .10, .03),
+                maxfield_row("E", .03, .10)]
+        rows += [f"EXISTING_LINK; {a}; {b}" for a,b in ((0,1),(0,2),(1,2))]
+        result = self.run_plan("\n".join(rows), "--anchor-id", "0")
+        self.assert_geometry(result)
+        plan = result["Plan JSON:"]
+        self.assertGreater(plan["ap"], 626)
+        self.assertFalse(plan["optimal"])
+        self.assertEqual(plan["optimizationStatus"], "best_found")
+        self.assertGreater(plan["apGap"], 0)
+        spokes = {(s["from"], s["to"]) for s in plan["steps"]}
+        self.assertTrue(all(("maxfield-portal-0", f"maxfield-portal-{p}") in spokes for p in (3,4)))
+
+    def test_mandatory_link_with_both_endpoints_under_field_checks_distance(self):
+        for distance, success in ((.001, True), (.03, False)):
+            rows = [maxfield_row("A", 0, 0), maxfield_row("North", .3, 0),
+                    maxfield_row("SE", -.15, .26), maxfield_row("SW", -.15, -.26),
+                    maxfield_row("Inner", distance, distance)]
+            rows += [f"EXISTING_LINK; {a}; {b}" for a,b in ((1,2),(2,3),(3,1))]
+            result = self.run_plan("\n".join(rows), "--anchor-id", "0", success=success)
+            if success:
+                self.assert_geometry(result)
+            else:
+                self.assertIn("No executable all-Portal anchor plan found", result)
 
     def test_invalid_coordinates_and_missing_anchor(self):
         data = document(portal("a", 0, 0), [portal("b", 1, 0), portal("c", 0, 1)])
@@ -256,8 +449,7 @@ class FanFieldTests(unittest.TestCase):
         self.assertIn("--anchor", self.run_plan(data, success=False))
 
     def test_degenerate_and_far_points(self):
-        for candidates in [[], [portal("b", 1, 0)], [portal("b", 1, 0), portal("c", 2, 0)],
-                           [portal("b", 1, 0), portal("c", -1, 0)],
+        for candidates in [[], [portal("b", 1, 0), portal("c", 2, 0)],
                            [portal("b", 1, 0), portal("c", 0, 100)]]:
             with self.subTest(candidates=candidates):
                 self.run_plan(document(portal("a", 0, 0), candidates), success=False)
@@ -315,19 +507,19 @@ class FanFieldTests(unittest.TestCase):
         self.assertTrue(result["Plan JSON:"]["steps"][-1]["closesField"])
         self.assertEqual(result["Plan JSON:"]["steps"][-1]["to"], "maxfield-portal-0")
 
-    def test_maxfield_existing_rim_constrains_the_cut(self):
+    def test_maxfield_existing_ring_and_crossing_mandatory_spoke(self):
         text = "\n".join([maxfield_row("Anchor", 0, 0), maxfield_row("North", 1, 0),
                            maxfield_row("East", 0, 1), maxfield_row("South", -1, 0), maxfield_row("West", 0, -1)])
-        base = self.run_plan(text, "--anchor-id", "0")["Plan JSON:"]
-        ids = {p["ref"]: p["inputId"] for p in base["portals"]}
-        first, last = (ids[base["portalOrder"][i]] for i in (0, -1))
-        result = self.run_plan(text + f"\nEXISTING_LINK; {first}; {last}", "--anchor-id", "0")
+        result = self.run_plan(text + "\nEXISTING_LINK; 1; 4", "--anchor-id", "0")
+        self.assert_geometry(result, count=4)
         self.assert_overlay_files(result)
-        self.assertNotEqual(result["Plan JSON:"]["portalOrder"], base["portalOrder"])
-        self.assertEqual(result["Plan JSON:"]["linkCount"], 6)
-        self.assertIn("incompatible", self.run_plan(text + "\nEXISTING_LINK; 1; 3", "--anchor-id", "0", success=False))
+        self.assertEqual(result["Plan JSON:"]["linkCount"], 7)
+        self.assertIn("mandatory anchor link", self.run_plan(text + "\nEXISTING_LINK; 1; 3", "--anchor-id", "0", success=False))
         ring = "\n".join(f"EXISTING_LINK; {a}; {b}" for a, b in [(1, 2), (2, 3), (3, 4), (4, 1)])
-        self.assertIn("closed ring", self.run_plan(text + "\n" + ring, "--anchor-id", "0", success=False))
+        result = self.run_plan(text + "\n" + ring, "--anchor-id", "0")
+        self.assert_geometry(result, count=4)
+        self.assertEqual(result["Plan JSON:"]["linkCount"], 4)
+        self.assertTrue(result["Plan JSON:"]["optimal"])
 
     def test_maxfield_invalid_rows_and_directives(self):
         valid = "\n".join([maxfield_row("Anchor", 0, 0), maxfield_row("North", 1, 0), maxfield_row("East", 0, 1)])
@@ -365,7 +557,8 @@ class FanFieldTests(unittest.TestCase):
         rows[0] += "; SBUL"
         result = self.run_plan("\n".join(rows + links), "--anchor-id", "0")
         self.assert_overlay_files(result)
-        self.assertEqual(result["Plan JSON:"]["linkCount"], 8)
+        self.assertEqual(result["Plan JSON:"]["linkCount"], 9)
+        self.assert_geometry(result)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--json-jar", type=Path, required=True)
     parser.add_argument("--javac", default="javac")
     parser.add_argument("--java", default="java")
+    parser.add_argument("--all-modules",action="store_true",help="Also run every common public module command beside the FanField binary.")
     options = parser.parse_args()
     source = options.overlay_repo / "app/src/main/java/io/github/xclear0/maxfieldoverlay"
     with tempfile.TemporaryDirectory() as temporary:
@@ -58,15 +59,26 @@ def main():
                 str(i): {"guid": f"p{i}", "label": f"Portal {i}",
                          "latlng": f"{math.cos(i * 2 * math.pi / 999):.12f},{math.sin(i * 2 * math.pi / 999):.12f}"}
                 for i in range(999)}}}})
-        for filename in ("maxfield-portals-sample.txt", "maxfield-retained-sample.txt"):
+        for filename in ("maxfield-portals-sample.txt", "maxfield-retained-sample.txt", "maxfield-ap-sample.txt"):
             cases.append((sample.parent / filename).read_text(encoding="utf-8"))
+        if options.all_modules:
+            xy=[(0.,0.),(.01,0.),(0.,.01),(1/300,1/300),(4/900,1/900),(4/900,4/900),(1/900,4/900)]
+            text="\n".join(f'Portal {i}; https://intel.ingress.com/intel?pll={lat:.12f},{lng:.12f}; 3' for i,(lat,lng) in enumerate(xy))
+            suffix=".exe" if os.name=="nt" else ""
+            for name,flags in (("baf-choose",["--group-a","0","--group-b","1"]),("choose",[]),("morekey",["--more-keys","0"]),
+                               ("mult-choose",["--group-a","0","--group-b","1"]),("tri-choose",[]),("reswue",[]),("act",[])):
+                cases.append((options.binary.resolve().parent/(name+suffix),text,flags))
         for index, data in enumerate(cases):
             directory = root / f"case-{index}"
             directory.mkdir()
             input_path, report = directory / "portal.txt", directory / "fan-result.txt"
+            module_case=isinstance(data,tuple)
+            binary,extra=options.binary.resolve(),[]
+            if module_case:
+                binary,data,extra=data
             input_path.write_text(data if isinstance(data, str) else json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
-            arguments = [str(options.binary.resolve()), "--input", str(input_path), "--output", str(report)]
-            if isinstance(data, str):
+            arguments = [str(binary), "--input", str(input_path), "--output", str(report),*extra]
+            if isinstance(data, str) and not module_case:
                 arguments += ["--anchor-id", "0"]
             execute(arguments)
             plan = json.loads(report.read_text(encoding="utf-8").split("Plan JSON:\n", 1)[1])

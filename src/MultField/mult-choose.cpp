@@ -12,6 +12,8 @@
 #include <cmath>
 #include <json/json.h>
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 #define pi acos(-1)
@@ -50,7 +52,7 @@ inline double _cos(const Portal &a, const Portal &b) {
 }
 
 inline double angle(const Portal &a, const Portal &b, const Portal &c) {
-    return acos(_cos(spin(a, b), spin(c, b)));
+    return acos(std::max(-1.0, std::min(1.0, _cos(spin(a, b), spin(c, b)))));
 }
 
 inline double area(const Portal &a, const Portal &b, const Portal &c) {
@@ -161,10 +163,10 @@ inline void addPortal(const Portal &a)
 
 inline void addLink(const Portal &a, const Portal &b)
 {
-	drawnitems[dr_num]["latLngs"][0]["lat"] = to_string(a.lat);
-	drawnitems[dr_num]["latLngs"][0]["lng"] = to_string(a.lng);
-	drawnitems[dr_num]["latLngs"][1]["lat"] = to_string(b.lat);
-	drawnitems[dr_num]["latLngs"][1]["lng"] = to_string(b.lng);
+	drawnitems[dr_num]["latLngs"][0]["lat"] = a.lat;
+	drawnitems[dr_num]["latLngs"][0]["lng"] = a.lng;
+	drawnitems[dr_num]["latLngs"][1]["lat"] = b.lat;
+	drawnitems[dr_num]["latLngs"][1]["lng"] = b.lng;
 	drawnitems[dr_num]["color"] = "#0099FF";
 	drawnitems[dr_num]["type"] = "polyline";
 	dr_num++;
@@ -174,7 +176,8 @@ vector<pair<double,int> > q;
 
 int layer[maxPortal], nxt[maxPortal], maxLayer = 0;
 
-int main() {
+int main(int argc, char** argv) {
+    ifd::initBatch(argc, argv);
     import("portal.txt");
 
     addLink(PortalA[0], PortalB[0]);

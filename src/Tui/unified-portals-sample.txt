@@ -1,0 +1,8 @@
+# Fictional seven-Portal HCF demonstration; IDs follow these rows.
+A1; https://intel.ingress.com/intel?pll=0,0; 3; SBUL
+A2; https://intel.ingress.com/intel?pll=0.01,0; 3
+A3; https://intel.ingress.com/intel?pll=0,0.01; 3
+B1; https://intel.ingress.com/intel?pll=0.003333333333,0.003333333333; 3
+C1; https://intel.ingress.com/intel?pll=0.004444444444,0.001111111111; 3
+C2; https://intel.ingress.com/intel?pll=0.004444444444,0.004444444444; 3
+C3; https://intel.ingress.com/intel?pll=0.001111111111,0.004444444444; 3

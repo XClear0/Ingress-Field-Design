@@ -1,7 +1,7 @@
 # 单锚点扇形规划 FanField
 
 直接读取 [Maxfield Portal Exporter](https://github.com/XClear0/Maxfield-Portal-Exporter)
-下载的 `maxfield-portals.txt`，指定一个锚点，生成所有三角形共用该点的开放扇形。
+下载的 `maxfield-portals.txt`，指定一个锚点，要求**其余全部 Portal 都与这个锚点直接连接**，以新增连线、成场的基础 AP 最高为目标生成行动顺序。
 输出的 TXT 和 CSV 可直接导入
 [Maxfield Link Overlay](https://github.com/XClear0/Maxfield-Link-Overlay)。
 
@@ -9,8 +9,9 @@
 选择锚点，查看字符地图、连线顺序及钥匙需求，再按 F6 导出。详见
 [TUI 操作说明](TUI.md)。命令行与 TUI 使用同一规划核心。
 
-m 个不同方向的外围点对应 m−1 个扇形三角形、2m−1 条总连线。
-已有的兼容连线会保留，行动清单只列出还需要建立的线。
+程序会补充合法的外围连线，可以闭合外围、形成内层场；最终场不必全部共用锚点。
+不会为提高分数删除输入点。已有的兼容连线会保留，行动清单只列出还需要建立的线。
+AP 按 `313 × 新建 Link 数 + 1250 × 新增 Field 数` 计算，不包含占领、部署、活动倍率或已有线场的 AP。
 
 ## Windows 完整使用流程
 
@@ -23,7 +24,7 @@ m 个不同方向的外围点对应 m−1 个扇形三角形、2m−1 条总连�
 5. 按需启用“包含已有 Key 数量”和“导出所选 Portal 间已加载的己方 Intel Link”。Bookmarks 包含规则会加入全部收藏，应确认它们都属于本次规划。
 6. 点击“重新生成”，检查未匹配顶点与导出数量，然后下载 `maxfield-portals.txt`。
 
-至少需要一个锚点、两个不同方向的外围点。输入文件直接使用下载内容，支持 UTF-8 BOM，无需改写为 JSON，也不需要查找 GUID。
+至少需要一个锚点和另一个点；两个点也可以生成只有连线、没有场的规划。输入文件直接使用下载内容，支持 UTF-8 BOM，无需改写为 JSON，也不需要查找 GUID。
 
 ### 2. 保存文件并列出编号
 
@@ -55,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw '规划失败，请先处理上方错误信息�
 ```
 
 锚点不在第一行时，将 `0` 改为列表中的实际 ID。
-输出目录须事先存在。每次成功运行会覆盖同目录的四个输出文件：
+输出目录须事先存在。每次成功运行会覆盖同目录的七个输出文件：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -63,6 +64,9 @@ if ($LASTEXITCODE -ne 0) { throw '规划失败，请先处理上方错误信息�
 | `agent_assignments.txt` | 可直接导入 Link Overlay 的行动总表 |
 | `agent_1_assignment.txt` | 同一份单人任务的个人行动清单 |
 | `agent_assignments.csv` | 同一行动清单的六列 CSV 版本 |
+| `walking-route.txt` | 按访问次序列出补钥匙与连线任务 |
+| `walking-route.csv` | 访问编号、Portal、补钥匙、Link 步骤和距离 |
+| `walking-route.drawtools.json` | 绿色步行示意折线，可导入 IITC |
 
 省略 `--input` 时读取当前工作目录的 `maxfield-portals.txt`。
 文本输入必须显式指定 `--anchor-id`；省略时会提示先使用 `--list-portals`。
@@ -73,11 +77,19 @@ if ($LASTEXITCODE -ne 0) { throw '规划失败，请先处理上方错误信息�
 打开 `fan-result.txt`，将 `DrawTools JSON:` 下一行的完整 JSON 数组导入 IITC Draw Tools。
 蓝色表示新建连线，橙色表示保留的已有连线。标题和整个汇总报告不属于可直接导入的 JSON。
 
+命令行会输出 `AP: 实际值 / upper bound 上限`。TUI 摘要也显示相同的 AP：
+
+- `OPTIMAL` / `proven optimal`：行动顺序可执行，且 AP 达到计算出的上限，已证明是该锚点与输入约束下的最高 AP。
+- `BEST FOUND`：当前搜索得到的可执行最高值，尚未证明全局最优；不要将上限当成实际可获得 AP。
+
+报告中对应 `ap`、`apUpperBound`、`apGap`、`optimal`、`optimizationStatus`。
+`steps.ap` 是每一步的基础 AP。`allPortalsConnectedToAnchor` 为 true，`mandatoryAnchorLinkCount` 为全部非锚点数量；已有径向边也满足这一连接要求。
+
 `Plan JSON` 的 `portals` 中，每条记录包含：
 
 - `number`、`inputId`：文本输入时均为原文件的 Portal ID；锚点不会被重新编号为 0。
 - `name`、`latlng`：名称与经纬度。
-- `selected`：是否被选入当前扇形。
+- `selected`：成功的规划中全部为 true；不会自动删点。
 - `keysAvailable`：输入文件中的库存；未提供时按 0 计算。
 - `keysProvided`：是否明确提供过库存列。
 - `keysRequired`：这份新建行动清单需要的钥匙数，已有线不再消耗钥匙。
@@ -129,41 +141,39 @@ EXISTING_LINK; 1; 0
 `EXISTING_LINK; 起点ID; 终点ID` 按真实方向保留，不能改成尚未建立的规划线。
 
 - 兼容的已有径向边和外围边会显示在图中，但不再列入新建步骤，不重复计算钥匙。
-- 算法会选择没有被已有外围边占用的断口，尽量保留这些边。
-- 若已有边连接非相邻外围点、涉及被排除的同方向点，或外围已形成完整闭环，则不符合当前开放扇面，会明确报错。
-- 不会静默丢弃上述约束；请调整候选点或锚点，使目标扇形与需要保留的真实现状相容。
-- 已有三角形记录在 `existingFieldCount`，预计新增三角形记录在 `newFieldCount`，`fieldCount` 是最终扇形的总三角形数。
+- 已有外围闭环和非相邻外围连线可以保留，只要不与必建的锚点连线或其他已有线相交，也不穿过其他 Portal。
+- 若输入点与锚点重合、多个点处于锚点同一射线上而必选线重叠，或已有线阻断必选线，明确报错；不会静默删点或忽略已有线。
+- `existingFieldCount` 按已有边组成的非退化三角形估计，`newFieldCount` 按每一步实际成场规则计算，`fieldCount` 是两者之和。Exporter 没有真实 Field 数据，无法判断已有三角形是否曾形成空场；有此情况须先核对现场。
 - `linkCount` 仅统计新建行动，`existingLinkCount` 统计保留线；`existingLinks` 保存它们原来的方向。
-- `steps.closesField` 和 `steps.fieldCount` 按每一步实际补齐的扇形三角形计算，已有外围边也可能让径向边成为最后一条成场线。
+- `steps.closesField` 和 `steps.fieldCount` 按实际闭合时机计算：一条 Link 每侧最多生成一个 Field，同侧存在多个三角形时只计面积最大的一个；不会把所有闭合三角形都加分。
 - 若全部目标连线已经存在，则报错提示没有新的行动清单，避免生成 Overlay 无法导入的空任务。
 
 出链容量沿用 Maxfield 的约定：普通点 8 条，`SBUL` 标记表示按两枚 SBUL 配置为 24 条；已有出链也计入容量。标记来自输入文件，不代表程序确认了实际装备。
 
-当前模块生成几何扇形与单人连线顺序，实地阵营、阻挡、场下出链规则、距离和装备、可达性仍需结合现状核实。它不自动改变已有方向或另做通用多重场续建规划。
+程序会检查已知场覆盖：从场内出链只允许距离严格小于 2000 米；对新线统一分配方向，优先外围指向锚点，并满足出链容量。已有方向保持不变。库存不参与 AP 优化，缺少的钥匙会列为待补；随后在保留成场结果和 AP 的前提下优化补钥匙与执行路线，详见[统一路线说明](../Tui/README.md#步行路线如何优化)。
+导出数据之外的阻挡、场、阵营、Portal 等级与实际装备、可达性仍需结合现场核实。
 
 ## 算法
 
-1. 将经纬度转换为球面坐标，以锚点的正北为 0°，顺时针计算方位角。
-2. 排除与锚点重合的点。同方向（容差 1e-10 弧度）只保留最近的点，距离相同时按内部引用确定，保证结果可复现。
-3. 按方位角排序，在允许的循环角度空隙中选择最大的断口，避开需要保留的已有外围边。
-4. 连接锚点到所有外围点，以及相邻外围点；不闭合首尾。
-5. 保留已有边，按外围点顺序输出还未建立的连线，并计算真实的成场步骤和新建钥匙需求。
+1. 用锚点中心的球面投影将大圆短弧映射为直线，按方位角排序，保留全部输入点，验证必选径向边及已有线的兼容性。
+2. 扫描所有径向方向，找出不会穿过必选线或 Portal 的外围候选边，以不同顺序补全不交叉的三角剖分。
+3. 从完整图逆序拆边，再反转为建线顺序，优先避免同侧多个三角形同时闭合而损失 Field。每个候选顺序都从已有边和场开始逐步重放。
+4. 逐步选择每侧实际生成的最大场，检查场内出链距离，并以容量匹配分配新线方向。不能执行的可选外围线可以舍弃，必选锚点连线不能舍弃。
+5. 比较新建连线与成场 AP，保留最高值；达到可证明上限时提前完成。根据规模最多搜索 12 种剖分、每种 10 种顺序，并保留全径向边的基础方案。搜索未达到上限时报告 `best_found`，此时是启发式结果，不保证全局最优；未找到可执行的全点方案则报错，不表示已经穷举证明无解。
 
-m 个有效方向下，开放扇面最多有 m−1 个三角形。无已有约束时，最大空隙断口使角度跨度最小；跨度可以超过 180°，但每对相邻径向边的夹角必须严格小于 180°，各扇形三角形互不重叠。
+上限的依据是：在含全部径向边的平面图中，设 n 为总点数、h 为凸包边界上的点数（包括边界共线点），非共线情况下总边数至多 `3n−h−3`。
+总三角形数在锚点位于边界时至多 `3n−2h−2`；在内部时至多 `3n−2h−3`，若凸包恰好有 3 个点则再加 1。
+非锚点三角形除三角形凸包外，内部不能包含其他点，否则其必选径向线会穿过三角形边。
+减去已有边、已有三角形及必选线闭合时不可避免的空场损失后，可得到新增 AP 的上限；`optimal=true` 仅在重放得到的 AP 等于这个上限时成立。
 
-在锚点的开半球内，大圆短弧通过锚点中心投影映射为直线，所以上述方位角顺序保证连线不交叉。每个候选点到锚点的球心夹角须小于 90°，最多 1000 个 Portal；少于两个有效方向或无法形成有效三角形时报错。核心排序与合法扇面生成的时间复杂度 O(n log n)，有效扇形下空间 O(n)。
+例如 [maxfield-ap-sample.txt](maxfield-ap-sample.txt) 中，锚点与两个外围点组成外三角形，另有一个内层点。
+原先相邻扇形只能建 5 条线、2 个场（4065 AP）；新方案建 6 条线、4 个场（6878 AP），全部点仍与同一锚点连接，达到上限。
 
-没有已有连线时，外围点 P1…Pm 的步骤为：
+每个点到锚点的球心夹角须小于 90°，最多 1000 个 Portal。径向同方向容差为 1e-10 弧度，投影几何判断使用归一化坐标容差。
+候选边扫描和邻接矩阵空间为 O(n²)，剖分与顺序搜索最坏为 O(n³)；大规模输入会减少搜索次数。
+`portalOrder` 只是按方位角排列的非锚点引用；步行顺序见 `walkingRoute.visits`，执行顺序、方向、库存与需求以 `steps` 和行动清单为准。
 
-```text
-P1 → A
-P2 → A，P2 → P1
-P3 → A，P3 → P2
-……
-Pm → A，Pm → P(m−1)
-```
-
-需要 m 把锚点钥匙，以及 P1 到 P(m−1) 各一把钥匙。有已有边时，行动表会跳过它们，实际库存与需求以报告为准。
+新增 `--start-id N` 可固定步行起点，省略则自由选择；起点与锚点可以不同。路线先补齐缺钥匙，再执行连线，距离按球面直线估算。路径优化是启发式，不保证全局最短；`optimal` 仍只表示 AP 证明。统一 Plan JSON 和汇总报告也可以作为 Portal 输入，保留编号、库存、SBUL 与已有线。
 
 ## Bookmarks JSON 兼容模式
 
@@ -202,7 +212,7 @@ LinkNum,Agent,OriginNum,OriginName,DestinationNum,DestinationName
 
 Link 编号从 1 连续递增，Agent 固定为 1。名称中的逗号和引号按 CSV 规则处理，换行等分隔符归为空格；原始名称仍保留在具有真实 GUID 的书签中。
 
-应用限制为 10000 条 Link、5000000 个 Java 字符。生成器最多 1000 个 Portal，对应最多 1997 条新 Link，并对行动清单采用更保守的 5000000 字节上限。
+应用限制为 10000 条 Link、5000000 个 Java 字符。生成器最多 1000 个 Portal，平面图上限为 2994 条总 Link；新建数还需减去已有线。行动清单采用更保守的 5000000 字节上限。
 
 ## 编译、样例与验证
 
@@ -222,7 +232,7 @@ New-Item -ItemType Directory -Force -Path "$repo\build-fan\demo-exporter" | Out-
 & "$repo\build-fan\fan-choose.exe" --input "$repo\src\FanField\maxfield-portals-sample.txt" --anchor-id 0 --output "$repo\build-fan\demo-exporter\fan-result.txt"
 ```
 
-普通样例应输出 3 个 Field、7 条新 Link；`maxfield-retained-sample.txt` 包含三条已有线，应输出 1 个已有 Field、2 个新增 Field、4 条新 Link。示例点仅用于演示格式。
+普通样例输出 3 个 Field、7 条新 Link、5941 AP；`maxfield-retained-sample.txt` 包含三条已有线，输出 1 个已有 Field、2 个新增 Field、4 条新 Link、3752 新增 AP；`maxfield-ap-sample.txt` 输出 4 个 Field、6 条新 Link、6878 AP。三个样例均达到上限。示例点仅用于演示格式。
 
 常规测试只依赖 Python 3 标准库，CMake 找到 Python 时也会注册 CTest：
 
@@ -243,4 +253,4 @@ node tests/test_exporter_compatibility.js build-fan/fan-choose.exe D:/Github/Max
 python tests/test_overlay_compatibility.py build-fan/fan-choose.exe --overlay-repo D:/Github/app --json-jar '填写本机org.json依赖JAR的路径'
 ```
 
-两种外部测试均不会修改相应仓库。覆盖 BOM、库存、已有连线、中文和特殊名称，以及 1000 个 Portal / 1997 条 Link 的规模。
+两种外部测试均不会修改相应仓库。覆盖 BOM、库存、已有连线、中文和特殊名称、内层场，以及 1000 个 Portal / 1998 条 Link 的环形规模。核心测试另会穷举小型点集的合法连线图，核对最高 AP，并独立重放成场、容量与场内出链约束。

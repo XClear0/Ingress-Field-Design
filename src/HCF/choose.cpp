@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <json/json.h>
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 #define pi acos(-1)
@@ -50,8 +52,8 @@ struct Portal
         istringstream iss(latlng);
         iss >> lat >> tmp_char >> lng;
         x = cos(lat / 180.0 * pi) * cos(lng / 180.0 * pi);
-        y = sin(lat / 180.0 * pi) * cos(lng / 180.0 * pi);
-        z = sin(lng / 180.0 * pi);
+        y = cos(lat / 180.0 * pi) * sin(lng / 180.0 * pi);
+        z = sin(lat / 180.0 * pi);
     }
     bool operator == (const Portal &a) const { return guid == a.guid; }
     bool operator < (const Portal &a) const { return lat < a.lat || (lat == a.lat && lng < a.lng); }
@@ -97,7 +99,7 @@ inline double _cos(const Portal &a, const Portal &b) {
 }
 
 inline double angle(const Portal &a, const Portal &b, const Portal &c) {
-    return acos(_cos(spin(a, b), spin(c, b)));
+    return acos(std::max(-1.0, std::min(1.0, _cos(spin(a, b), spin(c, b)))));
 }
 
 inline double area(const Portal &a, const Portal &b, const Portal &c) {
@@ -240,10 +242,10 @@ inline void addLink(const Portal &a, const Portal &b, const int level)
 		case 7: drawnitems[dr_num]["color"] = "#ccccff"; break;
 	}
 
-	drawnitems[dr_num]["latLngs"][0]["lat"] = to_string(a.lat);
-	drawnitems[dr_num]["latLngs"][0]["lng"] = to_string(a.lng);
-	drawnitems[dr_num]["latLngs"][1]["lat"] = to_string(b.lat);
-	drawnitems[dr_num]["latLngs"][1]["lng"] = to_string(b.lng);
+	drawnitems[dr_num]["latLngs"][0]["lat"] = a.lat;
+	drawnitems[dr_num]["latLngs"][0]["lng"] = a.lng;
+	drawnitems[dr_num]["latLngs"][1]["lat"] = b.lat;
+	drawnitems[dr_num]["latLngs"][1]["lng"] = b.lng;
 	drawnitems[dr_num]["type"] = "polyline";
 	dr_num++;
 }
@@ -352,7 +354,8 @@ inline void outputResult() {
 	fclose(stdout);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    ifd::initBatch(argc, argv);
 	srand(time(NULL));
 
 	cout << "请将导出的 Bookmark 储存为 portal.txt 并放置于同目录下" << endl;

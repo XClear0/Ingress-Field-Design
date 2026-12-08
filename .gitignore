@@ -31,4 +31,11 @@ release.*
 
 # Generated local field plans; keep the committed *-sample fixtures.
 fan-output/
+field-output/
+planner-jobs/
 agent_assignments.csv
+walking-route.csv
+walking-route.drawtools.json
+solution-[0-9]*.drawtools.json
+solution-[0-9]*.bookmarks.json
+__pycache__/

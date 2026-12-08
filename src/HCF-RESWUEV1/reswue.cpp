@@ -23,6 +23,8 @@
 #define all(a) a.begin(), a.end()
 #define pb push_back
 
+#include "../Tui/legacy-batch.h"
+
 using namespace std;
 
 struct node
@@ -101,7 +103,7 @@ inline void ReadBookmark(const char *localFileName) // 读入JSON
 		Json::Value::Members arrayMember = input["portals"][*iter1]["bkmrk"].getMemberNames();
 		for(Json::Value::Members::iterator iter = arrayMember.begin(); iter != arrayMember.end(); ++iter)
 		{
-			P[M1[*iter]].guid = input["portals"][*iter1]["bkmrk"][*iter]["latlng"].asString();
+			P[M1[*iter]].guid = input["portals"][*iter1]["bkmrk"][*iter]["guid"].asString();
 			P[M1[*iter]].latlng = input["portals"][*iter1]["bkmrk"][*iter]["latlng"].asString();
 			P[M1[*iter]].label = input["portals"][*iter1]["bkmrk"][*iter]["label"].asString();
 			ChangetoPosition(M1[*iter]);
@@ -149,14 +151,14 @@ inline int Step(int a, int b)
 
 inline string D_toString(double a)
 {
-	char buffer[20];
-	sprintf(buffer, "%f", a);
+	char buffer[64];
+	sprintf(buffer, "%.12f", a);
 	return buffer;
 }
 
 inline string I_toString(int a)
 {
-	char buffer[20];
+	char buffer[64];
 	sprintf(buffer, "%d", a);
 	return buffer;
 }
@@ -217,8 +219,9 @@ inline void OutputRESWUE()
 	fclose(stdout);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    ifd::initBatch(argc, argv);
 	GetOpinion();
 	ReadBookmark("bookmark.txt");
 	OutputRESWUE();
